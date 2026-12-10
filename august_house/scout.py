@@ -223,12 +223,16 @@ def fetch_video_metadata_and_transcript(
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
+            "ignore_no_formats_error": True,
             "writesubtitles": True,
             "writeautomaticsub": True,
             "subtitleslangs": ["en", "en-US", "en-GB", "en-orig"],
             "subtitlesformat": "json3/vtt",
             "outtmpl": out_tmpl,
         }
+        if shutil.which("node"):
+            ydl_opts["js_runtimes"] = {"node": {}}
+            ydl_opts["remote_components"] = ["ejs:github"]
         cookies = _cookies_file()
         if cookies:
             ydl_opts["cookiefile"] = cookies
@@ -432,7 +436,42 @@ def download_4k_clip_slice(
         except Exception as err:
             last_err = str(err)
 
-    raise RuntimeError(f"4K/HD HLS slice download failed for {url}: {last_err}")
+    # Fallback: direct yt-dlp --download-sections (handles authenticated DASH streams on cloud runners)
+    dl_fallback = output_path.with_name(f"{output_path.stem}_dash.mp4")
+    if dl_fallback.is_file():
+        dl_fallback.unlink(missing_ok=True)
+    fb_cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--no-warnings",
+        "--no-part",
+        *js_args,
+        "--download-sections",
+        f"*{slice_start:.2f}-{slice_end:.2f}",
+        "--force-keyframes-at-cuts",
+        "-f",
+        "bestvideo[height<=1440][height>=1080]+bestaudio/bestvideo[height<=2160]+bestaudio/best",
+        "--merge-output-format",
+        "mp4",
+        "-o",
+        str(dl_fallback),
+        url,
+    ]
+    fb_proc = subprocess.run(fb_cmd, capture_output=True, text=True, timeout=180)
+    if fb_proc.returncode == 0 and dl_fallback.is_file() and dl_fallback.stat().st_size > 150_000:
+        res = probe_video_resolution(dl_fallback)
+        return DownloadedSlice(
+            video_path=dl_fallback,
+            audio_path=dl_fallback,
+            video_trim_sec=0.0,
+            audio_trim_sec=0.0,
+            resolution=res,
+        )
+    if fb_proc.stderr:
+        last_err = fb_proc.stderr[-300:]
+
+    raise RuntimeError(f"4K/HD slice download failed for {url}: {last_err}")
 
 
 def download_source_video(*, url: str, output_path: Path) -> Path:
