@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 *.local.md
+*cookies*.txt
 
 # Media & Rendered Video Caches (never push large MP4s to GitHub)
 downloads/

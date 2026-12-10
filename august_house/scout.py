@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -45,12 +46,23 @@ class DownloadedSlice:
     resolution: tuple[int, int]
 
 
+def _cookies_file() -> str | None:
+    raw = os.environ.get("YOUTUBE_COOKIES_PATH", "").strip()
+    if raw and Path(raw).is_file() and Path(raw).stat().st_size > 20:
+        return raw
+    return None
+
+
 def _js_runtime_args() -> list[str]:
+    args: list[str] = []
     if shutil.which("node"):
-        return ["--js-runtimes", "node", "--remote-components", "ejs:github"]
-    if shutil.which("deno"):
-        return ["--js-runtimes", "deno", "--remote-components", "ejs:github"]
-    return []
+        args.extend(["--js-runtimes", "node", "--remote-components", "ejs:github"])
+    elif shutil.which("deno"):
+        args.extend(["--js-runtimes", "deno", "--remote-components", "ejs:github"])
+    cookies = _cookies_file()
+    if cookies:
+        args.extend(["--cookies", cookies])
+    return args
 
 
 def _parse_vtt_timestamp(raw: str) -> float:
@@ -217,6 +229,9 @@ def fetch_video_metadata_and_transcript(
             "subtitlesformat": "json3/vtt",
             "outtmpl": out_tmpl,
         }
+        cookies = _cookies_file()
+        if cookies:
+            ydl_opts["cookiefile"] = cookies
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
             if not info:

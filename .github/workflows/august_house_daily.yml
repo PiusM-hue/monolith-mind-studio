@@ -36,8 +36,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies, fonts & royalty-free audio beds
+      - name: Install dependencies, ffmpeg, fonts & royalty-free audio beds
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           pip install -r requirements.txt
           ffmpeg -version | head -n 1
           node -v
@@ -67,12 +68,18 @@ jobs:
           POST_SLOTS_UTC: "13:00,17:00,21:00"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          YOUTUBE_COOKIES_TXT: ${{ secrets.YOUTUBE_COOKIES_TXT }}
         run: |
+          if [ -n "$YOUTUBE_COOKIES_TXT" ]; then
+            printf '%s\n' "$YOUTUBE_COOKIES_TXT" > /tmp/yt_cookies.txt
+            export YOUTUBE_COOKIES_PATH=/tmp/yt_cookies.txt
+          fi
           ARGS=""
           if [ -n "${{ github.event.inputs.video_url }}" ]; then ARGS="$ARGS --url ${{ github.event.inputs.video_url }}"; fi
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           if [ "${{ github.event.inputs.send_telegram_videos }}" = "true" ]; then ARGS="$ARGS --send-telegram-videos"; fi
           python -u -m august_house.pipeline $ARGS
+          rm -f /tmp/yt_cookies.txt
 
       - name: Upload Rendered Clips as Artifacts (7-day backup)
         if: always()
