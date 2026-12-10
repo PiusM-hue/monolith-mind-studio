@@ -1,0 +1,29 @@
+# Secrets & Local Env
+.env
+.env.*
+!.env.example
+*.local.md
+
+# Media & Rendered Video Caches (never push large MP4s to GitHub)
+downloads/
+clips/
+renders/
+temp/
+*.mp4
+*.mov
+*.mkv
+*.mp3
+*.wav
+!assets/audio/sfx_*.wav
+!assets/logo/*.png
+*.webm
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.sqlite3
+*.db
+logs/
+*.log

@@ -1,0 +1,446 @@
+"""SCOUT v3 — 3-Pillar Discovery, Transcript Extraction & True 4K (2160p/1440p) Direct Slice Pull."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from august_house.state import StudioState
+from august_house.transcribe import WordToken, parse_json3_words
+
+
+@dataclass(frozen=True)
+class SourceVideo:
+    video_id: str
+    title: str
+    channel: str
+    url: str
+    duration_sec: int
+    view_count: int
+    pillar: str = "general"
+
+
+@dataclass(frozen=True)
+class TranscriptSegment:
+    start: float
+    end: float
+    text: str
+
+
+@dataclass(frozen=True)
+class DownloadedSlice:
+    video_path: Path
+    audio_path: Path
+    video_trim_sec: float
+    audio_trim_sec: float
+    resolution: tuple[int, int]
+
+
+def _js_runtime_args() -> list[str]:
+    if shutil.which("node"):
+        return ["--js-runtimes", "node", "--remote-components", "ejs:github"]
+    if shutil.which("deno"):
+        return ["--js-runtimes", "deno", "--remote-components", "ejs:github"]
+    return []
+
+
+def _parse_vtt_timestamp(raw: str) -> float:
+    parts = raw.strip().replace(",", ".").split(":")
+    if len(parts) == 3:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    if len(parts) == 2:
+        return int(parts[0]) * 60 + float(parts[1])
+    return float(parts[0])
+
+
+def parse_vtt_transcript(vtt_text: str) -> list[TranscriptSegment]:
+    """Parse WebVTT subtitles (including YouTube rolling auto-captions) into clean segments."""
+    segments: list[TranscriptSegment] = []
+    time_re = re.compile(
+        r"(?P<start>(?:\d{2}:)?\d{2}:\d{2}[\.,]\d{3})\s*-->\s*(?P<end>(?:\d{2}:)?\d{2}:\d{2}[\.,]\d{3})"
+    )
+    tag_re = re.compile(r"<[^>]+>")
+
+    lines = vtt_text.splitlines()
+    i = 0
+    last_text = ""
+    while i < len(lines):
+        m = time_re.search(lines[i])
+        if not m:
+            i += 1
+            continue
+        start = _parse_vtt_timestamp(m.group("start"))
+        end = _parse_vtt_timestamp(m.group("end"))
+        i += 1
+        text_lines: list[str] = []
+        while i < len(lines) and lines[i].strip() != "":
+            cleaned = tag_re.sub("", lines[i]).strip()
+            cleaned = (
+                cleaned.replace("&amp;", "&")
+                .replace("&quot;", '"')
+                .replace("&#39;", "'")
+                .replace("&nbsp;", " ")
+            )
+            if cleaned:
+                text_lines.append(cleaned)
+            i += 1
+
+        joined = " ".join(text_lines).strip()
+        joined = re.sub(r"\s+", " ", joined)
+        if not joined or joined == last_text or end <= start:
+            continue
+        if last_text and joined.startswith(last_text):
+            joined = joined[len(last_text) :].strip()
+        if not joined:
+            continue
+        segments.append(TranscriptSegment(start=round(start, 2), end=round(end, 2), text=joined))
+        last_text = joined
+    return segments
+
+
+def discover_pillar_videos(
+    sources_path: Path,
+    state: StudioState,
+    *,
+    count: int = 3,
+) -> list[SourceVideo]:
+    """Pick 1 fresh high-traction video from EACH distinct content pillar (3 creators/day)."""
+    import yt_dlp  # type: ignore
+
+    cfg = json.loads(sources_path.read_text(encoding="utf-8"))
+    min_dur = int(cfg.get("min_duration_seconds", 360))
+    max_dur = int(cfg.get("max_duration_seconds", 14400))
+    limit = int(cfg.get("lookback_videos_per_channel", 6))
+    pillars = list(cfg.get("pillars") or ["ai_future", "business_scale", "wealth_mindset"])
+
+    by_pillar: dict[str, list[SourceVideo]] = {p: [] for p in pillars}
+    all_candidates: list[SourceVideo] = []
+
+    ydl_opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "playlistend": limit,
+        "ignoreerrors": True,
+    }
+
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        for ch in cfg.get("channels", []):
+            ch_name = ch["name"]
+            pillar = str(ch.get("pillar") or "general")
+            info = ydl.extract_info(ch["url"], download=False)
+            if not info:
+                continue
+            for entry in (info.get("entries") or []):
+                if not entry or not entry.get("id"):
+                    continue
+                vid = str(entry["id"])
+                if state.is_processed(vid):
+                    continue
+                dur = int(entry.get("duration") or 0)
+                if dur and not (min_dur <= dur <= max_dur):
+                    continue
+                views = int(entry.get("view_count") or 0)
+                url = entry.get("url") or f"https://www.youtube.com/watch?v={vid}"
+                if not url.startswith("http"):
+                    url = f"https://www.youtube.com/watch?v={vid}"
+                sv = SourceVideo(
+                    video_id=vid,
+                    title=str(entry.get("title") or vid),
+                    channel=ch_name,
+                    url=url,
+                    duration_sec=dur,
+                    view_count=views,
+                    pillar=pillar,
+                )
+                all_candidates.append(sv)
+                by_pillar.setdefault(pillar, []).append(sv)
+
+    selected: list[SourceVideo] = []
+    seen_ids: set[str] = set()
+    for p in pillars:
+        cands = sorted(by_pillar.get(p) or [], key=lambda v: v.view_count, reverse=True)
+        for c in cands:
+            if c.video_id not in seen_ids:
+                selected.append(c)
+                seen_ids.add(c.video_id)
+                break
+        if len(selected) >= count:
+            break
+
+    # Fill any missing slot from remaining highest-traction candidates
+    if len(selected) < count:
+        for c in sorted(all_candidates, key=lambda v: v.view_count, reverse=True):
+            if c.video_id not in seen_ids:
+                selected.append(c)
+                seen_ids.add(c.video_id)
+            if len(selected) >= count:
+                break
+
+    if not selected:
+        raise RuntimeError("No unclipped long-form videos found in watchlist.")
+    return selected
+
+
+def discover_fresh_video(sources_path: Path, state: StudioState) -> SourceVideo:
+    """Backward-compatible helper returning the single top fresh video."""
+    return discover_pillar_videos(sources_path, state, count=1)[0]
+
+
+def fetch_video_metadata_and_transcript(
+    url: str,
+    *,
+    pillar: str = "general",
+) -> tuple[SourceVideo, list[TranscriptSegment], list[WordToken]]:
+    """Fetch video metadata + English timestamped subtitles + exact millisecond json3 word tokens."""
+    import yt_dlp  # type: ignore
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        out_tmpl = str(Path(tmp_dir) / "%(id)s.%(ext)s")
+        # Fetch json3 (millisecond word-level!) with vtt fallback
+        ydl_opts: dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "writesubtitles": True,
+            "writeautomaticsub": True,
+            "subtitleslangs": ["en", "en-US", "en-GB", "en-orig"],
+            "subtitlesformat": "json3/vtt",
+            "outtmpl": out_tmpl,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            if not info:
+                raise RuntimeError(f"Could not extract metadata for {url}")
+
+        vid = str(info["id"])
+        meta = SourceVideo(
+            video_id=vid,
+            title=str(info.get("title") or vid),
+            channel=str(info.get("channel") or info.get("uploader") or "Unknown"),
+            url=f"https://www.youtube.com/watch?v={vid}",
+            duration_sec=int(info.get("duration") or 0),
+            view_count=int(info.get("view_count") or 0),
+            pillar=pillar,
+        )
+
+        json3_files = sorted(Path(tmp_dir).glob("*.json3"))
+        vtt_files = sorted(Path(tmp_dir).glob("*.vtt"))
+
+        word_tokens: list[WordToken] = []
+        segments: list[TranscriptSegment] = []
+
+        if json3_files:
+            word_tokens = parse_json3_words(json3_files[0].read_text(encoding="utf-8", errors="replace"))
+            # Group words into clean ~12-word transcript segments for Gemini Curator
+            cur_words: list[WordToken] = []
+            for wt in word_tokens:
+                cur_words.append(wt)
+                ends_sent = wt.word.rstrip('"\')').endswith((".", "?", "!"))
+                if len(cur_words) >= 14 or (ends_sent and len(cur_words) >= 5):
+                    segments.append(
+                        TranscriptSegment(
+                            start=round(cur_words[0].start, 2),
+                            end=round(cur_words[-1].end, 2),
+                            text=" ".join(x.word for x in cur_words),
+                        )
+                    )
+                    cur_words = []
+            if cur_words:
+                segments.append(
+                    TranscriptSegment(
+                        start=round(cur_words[0].start, 2),
+                        end=round(cur_words[-1].end, 2),
+                        text=" ".join(x.word for x in cur_words),
+                    )
+                )
+
+        if not segments and vtt_files:
+            vtt_text = vtt_files[0].read_text(encoding="utf-8", errors="replace")
+            segments = parse_vtt_transcript(vtt_text)
+
+        if not segments:
+            raise RuntimeError(f"No English subtitles/auto-captions found for {meta.title} ({vid}).")
+        return meta, segments, word_tokens
+
+
+def probe_video_resolution(path: Path) -> tuple[int, int]:
+    """Return (width, height) of a local video file using ffprobe."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height",
+        "-of",
+        "csv=p=0:s=x",
+        str(path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    if proc.returncode == 0 and "x" in proc.stdout:
+        w_s, h_s = proc.stdout.strip().splitlines()[0].split("x")
+        return int(w_s), int(h_s)
+    return 0, 0
+
+
+def _download_hls_range_python(
+    m3u8_url: str,
+    start_sec: float,
+    end_sec: float,
+    out_file: Path,
+    *,
+    max_workers: int = 6,
+) -> tuple[float, int]:
+    """Download ONLY the HLS chunks overlapping [start_sec, end_sec] via Python urllib (zero ffmpeg network hangs)."""
+    req = urllib.request.Request(m3u8_url, headers={"User-Agent": "Mozilla/5.0"})
+    text = urllib.request.urlopen(req, timeout=25).read().decode("utf-8", errors="replace")
+
+    init_m = re.search(r'#EXT-X-MAP:URI="([^"]+)"', text)
+    init_url = init_m.group(1) if init_m else None
+
+    lines = text.splitlines()
+    segs: list[tuple[float, float, str]] = []
+    cur_t = 0.0
+    i = 0
+    while i < len(lines):
+        if lines[i].startswith("#EXTINF:"):
+            dur = float(lines[i].split(":")[1].split(",")[0])
+            i += 1
+            while i < len(lines) and lines[i].startswith("#"):
+                i += 1
+            if i < len(lines):
+                if cur_t + dur >= start_sec and cur_t <= end_sec:
+                    segs.append((cur_t, dur, lines[i].strip()))
+                cur_t += dur
+        i += 1
+
+    if not segs:
+        raise RuntimeError(f"No HLS segments matched range {start_sec:.1f}-{end_sec:.1f}s")
+
+    first_t = segs[0][0]
+    urls = ([init_url] if init_url else []) + [u for _, _, u in segs]
+
+    def _fetch_chunk(chunk_url: str) -> bytes:
+        for attempt in range(3):
+            try:
+                creq = urllib.request.Request(chunk_url, headers={"User-Agent": "Mozilla/5.0"})
+                return urllib.request.urlopen(creq, timeout=40).read()
+            except Exception:
+                if attempt == 2:
+                    raise
+        return b""
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        blobs = list(pool.map(_fetch_chunk, urls))
+    out_file.write_bytes(b"".join(blobs))
+    return first_t, len(segs)
+
+
+def download_4k_clip_slice(
+    *,
+    url: str,
+    start_sec: float,
+    end_sec: float,
+    output_path: Path,
+    pad_after_sec: float = 8.0,
+) -> DownloadedSlice:
+    """Download ONLY the exact 1440p/4K/1080p video & audio HLS chunks with ZERO keyframe sync drift.
+
+    Keeps video & audio streams un-reencoded and un-trimmed so editor.py trims both at the
+    exact decoded millisecond (0.00s lip-sync and caption-sync error!).
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    slice_start = max(0.0, start_sec)
+    slice_dur = max(10.0, (end_sec - slice_start) + pad_after_sec)
+    slice_end = slice_start + slice_dur
+    js_args = _js_runtime_args()
+
+    # Prefer 1440p (2560x1440, fast ~20MB + razor-sharp!) -> 4K 2160p -> 1080p HLS playlists
+    format_selectors = [
+        "bestvideo[height=1440][protocol^=m3u8]+bestaudio[protocol^=m3u8]",
+        "bestvideo[height<=2160][height>=1440][protocol^=m3u8]+bestaudio[protocol^=m3u8]",
+        "bestvideo[height<=1080][protocol^=m3u8]+bestaudio[protocol^=m3u8]",
+    ]
+
+    last_err = ""
+    v_raw = output_path.with_name(f"{output_path.stem}_v.mp4")
+    a_raw = output_path.with_name(f"{output_path.stem}_a.ts")
+
+    for fmt in format_selectors:
+        for p in (v_raw, a_raw):
+            if p.is_file():
+                p.unlink(missing_ok=True)
+
+        url_cmd = [
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "--no-warnings",
+            *js_args,
+            "-f",
+            fmt,
+            "-g",
+            url,
+        ]
+        uproc = subprocess.run(url_cmd, capture_output=True, text=True, timeout=60)
+        stream_urls = [line.strip() for line in uproc.stdout.splitlines() if line.strip().startswith("http")]
+        if uproc.returncode != 0 or len(stream_urls) < 2:
+            last_err = uproc.stderr[-300:]
+            continue
+
+        try:
+            v_t0, _vn = _download_hls_range_python(stream_urls[0], slice_start, slice_end, v_raw)
+            a_t0, _an = _download_hls_range_python(stream_urls[1], slice_start, slice_end, a_raw)
+
+            if v_raw.is_file() and a_raw.is_file() and v_raw.stat().st_size > 150_000 and a_raw.stat().st_size > 20_000:
+                res = probe_video_resolution(v_raw)
+                if res[1] >= 1080:
+                    return DownloadedSlice(
+                        video_path=v_raw,
+                        audio_path=a_raw,
+                        video_trim_sec=round(max(0.0, slice_start - v_t0), 3),
+                        audio_trim_sec=round(max(0.0, slice_start - a_t0), 3),
+                        resolution=res,
+                    )
+            last_err = "Downloaded HLS chunks were too small or < 1080p."
+        except Exception as err:
+            last_err = str(err)
+
+    raise RuntimeError(f"4K/HD HLS slice download failed for {url}: {last_err}")
+
+
+def download_source_video(*, url: str, output_path: Path) -> Path:
+    """Download a full HD source video cleanly (legacy fallback)."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    js_args = _js_runtime_args()
+    cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--quiet",
+        "--no-warnings",
+        "--no-part",
+        *js_args,
+        "-f",
+        "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best",
+        "--merge-output-format",
+        "mp4",
+        "-o",
+        str(output_path),
+        url,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if proc.returncode == 0 and output_path.is_file() and output_path.stat().st_size > 100_000:
+        return output_path
+    raise RuntimeError(f"yt-dlp download failed: {proc.stderr[:400]}")

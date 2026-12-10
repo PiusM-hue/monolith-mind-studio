@@ -1,0 +1,90 @@
+name: Monolith Mind Daily Clipping Factory
+
+on:
+  # Triggered every morning on exact clockwork via cron-job.org (06:15 UTC / 9:15 AM EAT) or manually
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "Optional specific YouTube URL to clip (leave blank for 3-pillar auto-discovery)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Render clips without publishing to Buffer"
+        required: false
+        default: "false"
+      send_telegram_videos:
+        description: "Send rendered MP4 previews to Telegram"
+        required: false
+        default: "true"
+
+concurrency:
+  group: monolith-mind-daily
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  daily-clip-batch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies, fonts & royalty-free audio beds
+        run: |
+          pip install -r requirements.txt
+          ffmpeg -version | head -n 1
+          node -v
+          mkdir -p ~/.local/share/fonts ~/.config/fontconfig assets/audio
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/anton/Anton-Regular.ttf" -o ~/.local/share/fonts/Anton-Regular.ttf || true
+          cat <<'EOF' > ~/.config/fontconfig/fonts.conf
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+          <fontconfig>
+            <alias><family>Impact</family><prefer><family>Anton</family></prefer></alias>
+            <alias><family>Arial</family><prefer><family>DejaVu Sans</family></prefer></alias>
+          </fontconfig>
+          EOF
+          fc-cache -f || true
+          python -m august_house.assets_gen --fetch-music
+
+      - name: Run Monolith Mind Autonomous Daily Batch
+        env:
+          STUDIO_NAME: "Monolith Mind"
+          WATERMARK_TEXT: "MONOLITH MIND"
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: gemini-3.5-flash-lite
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          BUFFER_CHANNEL_IDS: ${{ secrets.BUFFER_CHANNEL_IDS }}
+          POST_SLOTS_UTC: "13:00,17:00,21:00"
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          ARGS=""
+          if [ -n "${{ github.event.inputs.video_url }}" ]; then ARGS="$ARGS --url ${{ github.event.inputs.video_url }}"; fi
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          if [ "${{ github.event.inputs.send_telegram_videos }}" = "true" ]; then ARGS="$ARGS --send-telegram-videos"; fi
+          python -u -m august_house.pipeline $ARGS
+
+      - name: Upload Rendered Clips as Artifacts (7-day backup)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolith-mind-clips
+          path: renders/
+          retention-days: 7
+
+      - name: Save Processed Video State (Prevent Duplicate Clipping)
+        run: |
+          git config user.name "Monolith Mind Bot"
+          git config user.email "madandipiusb@gmail.com"
+          git add state/processed_videos.json || true
+          git diff --cached --quiet || (git commit -m "chore: record processed video [skip ci]" && git push)

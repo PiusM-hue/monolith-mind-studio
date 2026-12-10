@@ -1,0 +1,73 @@
+{
+  "niche": "AI, Business & Future Wealth",
+  "min_duration_seconds": 360,
+  "max_duration_seconds": 14400,
+  "lookback_videos_per_channel": 6,
+  "pillars": [
+    "ai_future",
+    "business_scale",
+    "wealth_mindset"
+  ],
+  "channels": [
+    {
+      "name": "Y Combinator",
+      "pillar": "ai_future",
+      "url": "https://www.youtube.com/@ycombinator/videos",
+      "tags": ["AI", "startups", "founders", "tech"]
+    },
+    {
+      "name": "Lex Fridman",
+      "pillar": "ai_future",
+      "url": "https://www.youtube.com/@lexfridman/videos",
+      "tags": ["AI", "tech", "science", "founders"]
+    },
+    {
+      "name": "Dwarkesh Patel",
+      "pillar": "ai_future",
+      "url": "https://www.youtube.com/@DwarkeshPatel/videos",
+      "tags": ["AI", "tech", "future", "research"]
+    },
+    {
+      "name": "All-In Podcast",
+      "pillar": "ai_future",
+      "url": "https://www.youtube.com/@allin/videos",
+      "tags": ["AI", "macro", "tech", "investing"]
+    },
+    {
+      "name": "My First Million",
+      "pillar": "business_scale",
+      "url": "https://www.youtube.com/@MyFirstMillionPod/videos",
+      "tags": ["business", "wealth", "entrepreneurship", "AI"]
+    },
+    {
+      "name": "Colin and Samir",
+      "pillar": "business_scale",
+      "url": "https://www.youtube.com/@ColinandSamir/videos",
+      "tags": ["business", "creators", "media", "scale"]
+    },
+    {
+      "name": "Alex Hormozi",
+      "pillar": "business_scale",
+      "url": "https://www.youtube.com/@AlexHormozi/videos",
+      "tags": ["business", "sales", "wealth"]
+    },
+    {
+      "name": "The Diary Of A CEO",
+      "pillar": "wealth_mindset",
+      "url": "https://www.youtube.com/@TheDiaryOfACEO/videos",
+      "tags": ["business", "mindset", "wealth", "psychology"]
+    },
+    {
+      "name": "Chris Williamson",
+      "pillar": "wealth_mindset",
+      "url": "https://www.youtube.com/@ChrisWillx/videos",
+      "tags": ["mindset", "wealth", "psychology", "discipline"]
+    },
+    {
+      "name": "Tom Bilyeu",
+      "pillar": "wealth_mindset",
+      "url": "https://www.youtube.com/@TomBilyeu/videos",
+      "tags": ["wealth", "mindset", "economy", "AI"]
+    }
+  ]
+}
