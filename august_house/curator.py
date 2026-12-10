@@ -101,7 +101,7 @@ Return STRICT JSON matching:
 Output ONLY valid JSON."""
 
 
-def format_transcript_for_llm(segments: list[TranscriptSegment], max_chars: int = 18000) -> str:
+def format_transcript_for_llm(segments: list[TranscriptSegment], max_chars: int = 26000) -> str:
     lines: list[str] = []
     total = 0
     for seg in segments:
@@ -155,7 +155,7 @@ def _call_gemini_json(cfg: StudioConfig, system_prompt: str, user_prompt: str) -
             for attempt in range(2):
                 req = urllib.request.Request(url, data=data, headers=headers, method="POST")
                 try:
-                    with urllib.request.urlopen(req, timeout=75) as resp:
+                    with urllib.request.urlopen(req, timeout=120) as resp:
                         body = json.loads(resp.read().decode("utf-8"))
                     raw_text = body["candidates"][0]["content"]["parts"][0]["text"]
                     return _extract_json(raw_text)

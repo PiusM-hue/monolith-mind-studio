@@ -507,7 +507,7 @@ def render_vertical_clip(
         ]
     )
 
-    proc = subprocess.run(cmd, cwd=str(output_mp4.parent.resolve()), capture_output=True, text=True, timeout=360)
+    proc = subprocess.run(cmd, cwd=str(output_mp4.parent.resolve()), capture_output=True, text=True, timeout=900)
     if proc.returncode != 0 or not output_mp4.is_file():
         err_lines = [ln for ln in proc.stderr.splitlines() if any(k in ln.lower() for k in ("error", "invalid", "failed", "cannot", "unable"))]
         summary = "\n".join(err_lines[-12:]) if err_lines else proc.stderr[-1000:]

@@ -68,7 +68,7 @@ def _produce_verified_clip_for_video(
     used_moods: set[str],
     dry_run: bool,
     send_videos_to_telegram: bool,
-    max_candidates: int = 2,
+    max_candidates: int = 3,
 ) -> dict[str, Any]:
     """Curate top candidates from a source video, render in 4K v3, and pass AI Creative Director audit."""
     meta, segments, all_words = fetch_video_metadata_and_transcript(source_meta.url, pillar=source_meta.pillar)

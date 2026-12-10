@@ -27,7 +27,7 @@ permissions:
 jobs:
   daily-clip-batch:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 

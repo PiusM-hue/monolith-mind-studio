@@ -412,7 +412,7 @@ def download_4k_clip_slice(
             "-g",
             url,
         ]
-        uproc = subprocess.run(url_cmd, capture_output=True, text=True, timeout=60)
+        uproc = subprocess.run(url_cmd, capture_output=True, text=True, timeout=120)
         stream_urls = [line.strip() for line in uproc.stdout.splitlines() if line.strip().startswith("http")]
         if uproc.returncode != 0 or len(stream_urls) < 2:
             last_err = uproc.stderr[-300:]
@@ -458,7 +458,7 @@ def download_4k_clip_slice(
         str(dl_fallback),
         url,
     ]
-    fb_proc = subprocess.run(fb_cmd, capture_output=True, text=True, timeout=180)
+    fb_proc = subprocess.run(fb_cmd, capture_output=True, text=True, timeout=420)
     if fb_proc.returncode == 0 and dl_fallback.is_file() and dl_fallback.stat().st_size > 150_000:
         res = probe_video_resolution(dl_fallback)
         return DownloadedSlice(
