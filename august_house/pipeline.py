@@ -324,6 +324,7 @@ def run_daily_batch(
     slots = compute_schedule_slots_utc(cfg.post_slots_utc, len(targets))
 
     rendered_items: list[dict[str, Any]] = []
+    pillar_errors: list[str] = []
     used_moods: set[str] = set()
     for idx, (src, slot_utc) in enumerate(zip(targets, slots), start=1):
         try:
@@ -348,9 +349,32 @@ def run_daily_batch(
                     clips_created=1,
                 )
         except Exception as err:
-            print(f"  [ERROR] Pillar {src.pillar} ({src.channel}) failed: {err}")
+            err_msg = f"Pillar {src.pillar} ({src.channel}): {err}"
+            pillar_errors.append(err_msg)
+            print(f"  [ERROR] {err_msg}")
 
     if not rendered_items:
+        joined = "\n".join(pillar_errors).lower()
+        cookies_expired = any(
+            k in joined for k in ("sign in to confirm", "not a bot", "cookies", "login required", "authentication")
+        )
+        if cookies_expired:
+            alert = (
+                f"[{cfg.studio_name}] ACTION NEEDED: YouTube Cookies Expired!\n\n"
+                "YouTube rotated your session cookies, so today's 3 clips could not download.\n\n"
+                "Quick 60-second fix:\n"
+                "1. Open Chrome Incognito -> sign into youtube.com (spare account)\n"
+                "2. Click Get cookies.txt LOCALLY -> Copy -> close Incognito (don't Sign Out)\n"
+                "3. Update YOUTUBE_COOKIES_TXT at:\n"
+                "https://github.com/PiusM-hue/monolith-mind-studio/settings/secrets/actions"
+            )
+        else:
+            snippet = "\n".join(f"- {e[:160]}" for e in pillar_errors[:3])
+            alert = f"[{cfg.studio_name}] Daily Batch Failed (0 clips rendered):\n{snippet}"
+        try:
+            send_telegram_text(cfg, alert)
+        except Exception as tg_err:
+            print(f"  [WARN] Could not send Telegram failure alert: {tg_err}")
         raise RuntimeError("No v3 clips succeeded in this batch.")
 
     manifest = {
