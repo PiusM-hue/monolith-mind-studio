@@ -131,11 +131,25 @@ def snap_clip_end_to_sentence(
     win_lo = max(min_dur, target_dur - 6.0)
     win_hi = min(upper_limit, target_dur + 10.5)
 
-    # 1. Prefer an explicit complete sentence ending (., ?, !) near target_dur
+    # 1. Prefer an explicit complete declarative sentence ending (., !) near target_dur,
+    #    avoiding 1-2 word backchannel fillers ("Yeah.", "Right.", "Okay.") and unanswered "?" endings!
+    filler_words = {"yeah", "yes", "yep", "right", "okay", "ok", "mm", "mhm", "wow", "sure", "true", "exactly", "uh-huh"}
     sentence_ends: list[tuple[float, int]] = []
     for idx, w in enumerate(words):
-        if win_lo <= w.end <= win_hi and w.word.rstrip('"\')').endswith((".", "?", "!")):
-            dist = abs(w.end - target_dur) - (0.6 if w.end >= target_dur else 0.0)
+        stripped = w.word.rstrip('"\')')
+        if win_lo <= w.end <= win_hi and stripped.endswith((".", "?", "!")):
+            # Reconstruct this candidate's final sentence word count to reject weak 1-2 word fillers
+            s_start = idx
+            while s_start > 0 and not words[s_start - 1].word.rstrip('"\')').endswith((".", "?", "!")):
+                if idx - s_start >= 16:
+                    break
+                s_start -= 1
+            sent_tokens = [re.sub(r"[^a-z'-]", "", tok.word.lower()) for tok in words[s_start : idx + 1]]
+            sent_tokens = [t for t in sent_tokens if t]
+            is_filler = len(sent_tokens) <= 2 and all(t in filler_words for t in sent_tokens)
+            is_question = stripped.endswith("?")
+            penalty = (30.0 if is_filler else 0.0) + (12.0 if is_question else 0.0)
+            dist = abs(w.end - target_dur) - (0.6 if w.end >= target_dur else 0.0) + penalty
             sentence_ends.append((dist, idx))
 
     chosen_idx: int | None = None
