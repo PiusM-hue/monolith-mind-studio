@@ -1,0 +1,44 @@
+{
+  "youtube_channel_id": "UCcOuEOEsESEsKFxrUY-dKUA",
+  "youtube_handle": "@MonolithMindHQ",
+  "campaigns": [
+    {
+      "id": "onchain_capital",
+      "name": "Onchain Capital Podcast Clipping",
+      "enabled": true,
+      "daily_slots": 2,
+      "cpm_usd": 3.0,
+      "pillar": "wealth_mindset",
+      "source_channel": "https://www.youtube.com/@OnchainCapital/videos",
+      "min_duration_seconds": 180,
+      "max_duration_seconds": 14400,
+      "lookback_videos": 20,
+      "title_must_include": [],
+      "mandatory_description_footer": "Follow @OnchainCapital for more\nwww.youtube.com/@OnchainCapital/",
+      "required_hashtags": ["OnchainCapital", "Crypto", "Finance", "Wealth"],
+      "submit_url": "https://contentrewards.com/c/campaigns/42dac4c2-b40e-4e6c-9116-3a7d2efa08fd",
+      "submit_window_minutes": 30,
+      "burn_watermark": true,
+      "notes": "No subscriber minimum, no dedicated page required. Must be member of whop.com/clingman-clips and have @OnchainCapital in YouTube bio."
+    },
+    {
+      "id": "john_furrier_thecube",
+      "name": "John Furrier + NYSE/theCUBE",
+      "enabled": false,
+      "daily_slots": 1,
+      "cpm_usd": 2.0,
+      "pillar": "ai_future",
+      "source_channel": "https://www.youtube.com/@siliconangle/videos",
+      "min_duration_seconds": 180,
+      "max_duration_seconds": 14400,
+      "lookback_videos": 25,
+      "title_must_include": ["John Furrier", "theCUBE", "NYSE"],
+      "mandatory_description_footer": "@siliconangle | NYSE · theCUBE · John Furrier",
+      "required_hashtags": ["Tech", "Enterprise", "podcast", "AI"],
+      "submit_url": "https://contentrewards.com/c/campaigns/10b9e68d-6004-4730-a741-4b5b37ae0a20",
+      "submit_window_minutes": 30,
+      "burn_watermark": true,
+      "notes": "STANDBY: Enable once @MonolithMindHQ reaches 100+ subscribers, 10+ posts, and joins ReelsBuilder Discord."
+    }
+  ]
+}

@@ -187,11 +187,19 @@ def schedule_clip_to_buffer(
     mp4_path: Path,
     scheduled_utc: datetime,
     dry_run: bool = False,
+    description_footer: str = "",
+    extra_hashtags: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Queue a rendered vertical clip into Buffer across all active configured channels."""
-    tags_str = " ".join(f"#{t}" for t in clip.hashtags)
-    tiktok_text = f"{clip.tiktok_caption}\n\n{tags_str}".strip()
-    fb_text = f"{clip.facebook_caption}\n\n{tags_str}".strip()
+    merged_tags: list[str] = []
+    for t in (*extra_hashtags, *clip.hashtags):
+        clean_t = t.strip().lstrip("#")
+        if clean_t and clean_t.lower() not in {x.lower() for x in merged_tags}:
+            merged_tags.append(clean_t)
+    tags_str = " ".join(f"#{t}" for t in merged_tags[:8])
+    footer_block = f"\n\n{description_footer.strip()}" if description_footer.strip() else ""
+    tiktok_text = f"{clip.tiktok_caption}{footer_block}\n\n{tags_str}".strip()
+    fb_text = f"{clip.facebook_caption}{footer_block}\n\n{tags_str}".strip()
 
     if dry_run or not cfg.buffer_api_key:
         return {

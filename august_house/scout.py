@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from august_house.campaigns import CampaignSpec, load_campaigns_config
 from august_house.state import StudioState
 from august_house.transcribe import WordToken, parse_json3_words
 
@@ -28,6 +29,7 @@ class SourceVideo:
     duration_sec: int
     view_count: int
     pillar: str = "general"
+    campaign_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -201,6 +203,95 @@ def discover_pillar_videos(
     if not selected:
         raise RuntimeError("No unclipped long-form videos found in watchlist.")
     return selected
+
+
+def discover_campaign_and_growth_videos(
+    sources_path: Path,
+    campaigns_path: Path,
+    state: StudioState,
+    *,
+    total_count: int = 3,
+) -> tuple[list[SourceVideo], dict[str, CampaignSpec]]:
+    """Fill paid Content Rewards campaign slots first, then fill remaining slots with viral growth videos."""
+    import yt_dlp  # type: ignore
+
+    _yt_id, enabled_campaigns = load_campaigns_config(campaigns_path)
+    campaign_map: dict[str, CampaignSpec] = {c.id: c for c in enabled_campaigns}
+    selected: list[SourceVideo] = []
+    seen_ids: set[str] = set()
+
+    for camp in enabled_campaigns:
+        if len(selected) >= total_count:
+            break
+        want = min(camp.daily_slots, total_count - len(selected))
+        if want <= 0:
+            continue
+
+        ydl_opts: dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": True,
+            "playlistend": camp.lookback_videos,
+        }
+        cands: list[SourceVideo] = []
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            try:
+                info = ydl.extract_info(camp.source_channel, download=False)
+            except Exception as err:
+                print(f"  [SCOUT WARN] Campaign {camp.id} channel scan failed: {err}")
+                info = None
+        if not info:
+            continue
+
+        for entry in (info.get("entries") or []):
+            if not entry or not entry.get("id"):
+                continue
+            vid = str(entry["id"])
+            if vid in seen_ids or state.is_processed(vid):
+                continue
+            title = str(entry.get("title") or vid)
+            if camp.title_must_include:
+                t_low = title.lower()
+                if not any(kw.lower() in t_low for kw in camp.title_must_include):
+                    continue
+            dur = int(entry.get("duration") or 0)
+            if dur and not (camp.min_duration_seconds <= dur <= camp.max_duration_seconds):
+                continue
+            views = int(entry.get("view_count") or 0)
+            url = entry.get("url") or f"https://www.youtube.com/watch?v={vid}"
+            if not url.startswith("http"):
+                url = f"https://www.youtube.com/watch?v={vid}"
+            cands.append(
+                SourceVideo(
+                    video_id=vid,
+                    title=title,
+                    channel=camp.name,
+                    url=url,
+                    duration_sec=dur,
+                    view_count=views,
+                    pillar=camp.pillar,
+                    campaign_id=camp.id,
+                )
+            )
+
+        cands.sort(key=lambda v: v.view_count, reverse=True)
+        for c in cands[:want]:
+            selected.append(c)
+            seen_ids.add(c.video_id)
+
+    remaining = total_count - len(selected)
+    if remaining > 0:
+        growth_videos = discover_pillar_videos(sources_path, state, count=remaining + 3)
+        for gv in growth_videos:
+            if gv.video_id not in seen_ids:
+                selected.append(gv)
+                seen_ids.add(gv.video_id)
+            if len(selected) >= total_count:
+                break
+
+    if not selected:
+        raise RuntimeError("No unclipped campaign or growth videos found.")
+    return selected, campaign_map
 
 
 def discover_fresh_video(sources_path: Path, state: StudioState) -> SourceVideo:

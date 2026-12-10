@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from august_house.broll import fetch_stock_broll_clip
+from august_house.campaigns import CampaignSpec, PendingSubmissionsStore
 from august_house.config import StudioConfig
 from august_house.curator import BRollCue, VALID_MOODS, ViralClipPlan, curate_viral_clips
 from august_house.editor import render_vertical_clip, resolve_music_track
@@ -24,6 +25,7 @@ from august_house.publisher import (
 from august_house.reframe import analyze_face_reframe
 from august_house.scout import (
     SourceVideo,
+    discover_campaign_and_growth_videos,
     discover_pillar_videos,
     download_4k_clip_slice,
     fetch_video_metadata_and_transcript,
@@ -68,6 +70,7 @@ def _produce_verified_clip_for_video(
     used_moods: set[str],
     dry_run: bool,
     send_videos_to_telegram: bool,
+    campaign: CampaignSpec | None = None,
     max_candidates: int = 3,
 ) -> dict[str, Any]:
     """Curate top candidates from a source video, render in 4K v3, and pass AI Creative Director audit."""
@@ -269,15 +272,31 @@ def _produce_verified_clip_for_video(
         mp4_path=canonical_mp4,
         scheduled_utc=slot_utc,
         dry_run=dry_run,
+        description_footer=campaign.mandatory_description_footer if campaign else "",
+        extra_hashtags=campaign.required_hashtags if campaign else (),
     )
     best_record["publish"] = pub_res
+    if campaign is not None:
+        best_record["campaign"] = {
+            "id": campaign.id,
+            "name": campaign.name,
+            "cpm_usd": campaign.cpm_usd,
+            "submit_url": campaign.submit_url,
+            "submit_window_minutes": campaign.submit_window_minutes,
+        }
     print(f"  [LOCKED #{slot_index}] {canonical_mp4.name} ({best_record['size_mb']:.1f} MB) -> {pub_res['status']} ({slot_utc.strftime('%H:%M UTC')})")
 
     if send_videos_to_telegram:
         tags = " ".join(f"#{t}" for t in win_plan.hashtags)
         ins = best_record["inspection"]
+        camp_line = (
+            f"PAID CAMPAIGN: {campaign.name} (${campaign.cpm_usd:.2f}/1K)\nSubmit: {campaign.submit_url}\n"
+            if campaign
+            else ""
+        )
         cap = (
             f"[{cfg.studio_name} v3 | {meta.pillar.upper()}] Clip #{slot_index}\n"
+            f"{camp_line}"
             f"Source: {meta.channel} ({best_record['source_video']['resolution']})\n"
             f"AI Director: {ins['score']}/10 ({'PASS' if ins['passed'] else 'BEST'})\n"
             f"Music: {best_record['music_track']} | B-Roll: {best_record['broll_count']}\n"
@@ -297,6 +316,9 @@ def run_daily_batch(
 ) -> dict[str, Any]:
     cfg = StudioConfig.load()
     state = StudioState(cfg.state_path)
+    campaigns_path = Path("config/campaigns.json")
+    pending_store = PendingSubmissionsStore(Path("state/pending_submissions.json"))
+    campaign_map: dict[str, CampaignSpec] = {}
 
     print(f"\n=== {cfg.studio_name} v3 :: 3-Pillar 4K Autonomous Clipping Studio ({cfg.niche}) ===")
 
@@ -312,6 +334,19 @@ def run_daily_batch(
                 pillar="custom",
             )
         ]
+    elif campaigns_path.is_file():
+        targets, campaign_map = discover_campaign_and_growth_videos(
+            cfg.sources_config_path,
+            campaigns_path,
+            state,
+            total_count=cfg.clips_per_day,
+        )
+        paid_n = sum(1 for t in targets if t.campaign_id)
+        growth_n = len(targets) - paid_n
+        print(f"[SCOUT] Selected {len(targets)} fresh videos ({paid_n} Paid Content Rewards + {growth_n} Growth):")
+        for t in targets:
+            tag = f"PAID:{t.campaign_id.upper()}" if t.campaign_id else f"GROWTH:{t.pillar.upper()}"
+            print(f"  - [{tag}] '{t.title}' ({t.channel}, {t.view_count:,} views)")
     else:
         targets = discover_pillar_videos(cfg.sources_config_path, state, count=cfg.clips_per_day)
         print(f"[SCOUT] Selected {len(targets)} fresh videos across distinct pillars:")
@@ -327,6 +362,7 @@ def run_daily_batch(
     pillar_errors: list[str] = []
     used_moods: set[str] = set()
     for idx, (src, slot_utc) in enumerate(zip(targets, slots), start=1):
+        camp = campaign_map.get(src.campaign_id) if src.campaign_id else None
         try:
             rec = _produce_verified_clip_for_video(
                 cfg=cfg,
@@ -337,6 +373,7 @@ def run_daily_batch(
                 used_moods=used_moods,
                 dry_run=dry_run,
                 send_videos_to_telegram=send_videos_to_telegram,
+                campaign=camp,
             )
             rendered_items.append(rec)
             if not dry_run:
@@ -348,6 +385,13 @@ def run_daily_batch(
                     url=sv["url"],
                     clips_created=1,
                 )
+                if camp is not None and rec["publish"].get("status") == "SCHEDULED_BUFFER":
+                    pending_store.add_pending(
+                        campaign=camp,
+                        youtube_title=rec["clip"]["youtube_title"],
+                        scheduled_utc=slot_utc.isoformat(),
+                        source_video_id=sv["video_id"],
+                    )
         except Exception as err:
             err_msg = f"Pillar {src.pillar} ({src.channel}): {err}"
             pillar_errors.append(err_msg)

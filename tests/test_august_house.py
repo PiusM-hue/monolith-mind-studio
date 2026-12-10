@@ -151,6 +151,32 @@ AI agents will replace boring workflows fast.
         self.assertIn("if(lt(t,10.00)", expr)
         self.assertIn("0.720", expr)
 
+    def test_campaigns_config_and_pending_submission_matcher(self) -> None:
+        from august_house.campaigns import PendingSubmissionsStore, load_campaigns_config
+
+        yt_id, enabled = load_campaigns_config(Path("config/campaigns.json"))
+        self.assertEqual(yt_id, "UCcOuEOEsESEsKFxrUY-dKUA")
+        self.assertEqual(len(enabled), 1)
+        self.assertEqual(enabled[0].id, "onchain_capital")
+        self.assertEqual(enabled[0].daily_slots, 2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PendingSubmissionsStore(Path(tmp) / "pending.json")
+            store.add_pending(
+                campaign=enabled[0],
+                youtube_title="Why Global Banks Now Move $300B Onchain",
+                scheduled_utc="2026-12-11T13:00:00+00:00",
+                source_video_id="vid123",
+            )
+            idx, match = store.match_pending_campaign("Why Global Banks Now Move $300B Onchain #Shorts")
+            self.assertIsNotNone(idx)
+            self.assertIsNotNone(match)
+            assert match is not None
+            self.assertEqual(match["campaign_id"], "onchain_capital")
+            store.mark_notified("yt_short_999", matched_pending_idx=idx)
+            self.assertTrue(store.is_notified("yt_short_999"))
+            self.assertEqual(store.match_pending_campaign("Why Global Banks Now Move $300B Onchain"), (None, None))
+
 
 if __name__ == "__main__":
     unittest.main()
