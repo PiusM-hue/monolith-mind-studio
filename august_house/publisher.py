@@ -157,8 +157,10 @@ def _build_channel_metadata(service: str, clip: ViralClipPlan) -> dict[str, Any]
         return {
             "youtube": {
                 "title": clip.youtube_title[:95],
+                "categoryId": "27",
                 "type": "short",
                 "privacy": "public",
+                "embeddable": True,
                 "madeForKids": False,
                 "notifySubscribers": True,
             }
@@ -256,6 +258,8 @@ def schedule_clip_to_buffer(
             cp = (resp_data.get("data") or {}).get("createPost") or {}
             if cp.get("__typename") == "PostActionSuccess":
                 any_ok = True
+            else:
+                print(f"    -> [BUFFER WARN] channel={channel_id} ({service}): {resp_data}")
             results.append({"channel_id": channel_id, "service": service, "response": resp_data})
         except urllib.error.HTTPError as err:
             err_body = err.read().decode("utf-8", errors="replace")
