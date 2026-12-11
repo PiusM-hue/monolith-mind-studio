@@ -1,10 +1,11 @@
-"""PIPELINE v3 — 3-Pillar Multi-Source 4K Clipping Factory + AI Creative Director Quality Gate."""
+"""PIPELINE v4 — 3-Act Storytelling, Dual-Voice Neural Narrator & Strict 9/10+ Video Auditor."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import tempfile
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +17,7 @@ from august_house.config import StudioConfig
 from august_house.curator import BRollCue, VALID_MOODS, ViralClipPlan, curate_viral_clips
 from august_house.editor import render_vertical_clip, resolve_music_track
 from august_house.inspector import InspectionResult, inspect_rendered_clip
+from august_house.narrator import NarratorTrack, synthesize_narrator_intro
 from august_house.publisher import (
     compute_schedule_slots_utc,
     schedule_clip_to_buffer,
@@ -25,17 +27,16 @@ from august_house.publisher import (
 from august_house.reframe import analyze_face_reframe
 from august_house.scout import (
     SourceVideo,
-    discover_campaign_and_growth_videos,
-    discover_pillar_videos,
+    discover_slot_video_pools,
     download_4k_clip_slice,
     fetch_video_metadata_and_transcript,
 )
 from august_house.state import StudioState
 from august_house.transcribe import (
+    WordToken,
     slice_words_for_clip,
     snap_clip_end_to_sentence,
     snap_clip_start_to_sentence,
-    snap_teaser_to_phrase,
 )
 
 
@@ -60,10 +61,190 @@ def _merge_no_face_broll_cues(
     return cues[:3]
 
 
-def _produce_verified_clip_for_video(
+def _extract_middle_excerpt(words: list[WordToken]) -> str:
+    if len(words) < 8:
+        return ""
+    mid_lo = int(len(words) * 0.25)
+    mid_hi = min(len(words), int(len(words) * 0.75))
+    return " ".join(w.word for w in words[mid_lo:mid_hi][:45])
+
+
+def _render_and_audit_candidate(
     *,
     cfg: StudioConfig,
-    source_meta: SourceVideo,
+    meta: SourceVideo,
+    plan: ViralClipPlan,
+    hook_mode: str,
+    slot_index: int,
+    cand_i: int,
+    tag_suffix: str,
+    batch_dir: Path,
+    tmp_path: Path,
+    broll_cache: Path,
+    segments: list[Any],
+    all_words: list[WordToken],
+    dl: Any,
+    campaign: CampaignSpec | None,
+    min_pass_score: int,
+) -> dict[str, Any]:
+    """Render one candidate in a chosen hook mode (native_hook or narrator_intro) and audit on 9/10+ bar."""
+    narrator_track: NarratorTrack | None = None
+    intro_dur = 0.0
+    if hook_mode == "narrator_intro":
+        script = (plan.narrator_script or "").strip()
+        if len(script.split()) < 4:
+            script = f"Listen to what {meta.channel} reveals about {plan.hook_banner.lower()}."
+        narr_mp3 = tmp_path / f"narr_{meta.video_id}_c{cand_i}{tag_suffix}.mp3"
+        narrator_track = synthesize_narrator_intro(
+            script,
+            persona=plan.narrator_voice,
+            out_path=narr_mp3,
+            handoff_pause_sec=0.25,
+        )
+        intro_dur = narrator_track.total_intro_sec
+        print(
+            f"    -> [NARRATOR:{narrator_track.voice_persona}] {narrator_track.speech_duration_sec:.2f}s + "
+            f"{narrator_track.handoff_pause_sec:.2f}s breath = {intro_dur:.2f}s | \"{narrator_track.script}\""
+        )
+
+    plan_for_mode = replace(
+        plan,
+        hook_mode=hook_mode,
+        narrator_voice=(narrator_track.voice_persona if narrator_track else plan.narrator_voice),
+        narrator_script=(narrator_track.script if narrator_track else plan.narrator_script),
+    )
+
+    planned_dur = max(25.0, plan_for_mode.end_sec - plan_for_mode.start_sec)
+    words = slice_words_for_clip(all_words, clip_start_sec=plan_for_mode.start_sec, max_window_sec=planned_dur + 10.0)
+    max_body_dur = max(24.0, min(float(cfg.max_clip_seconds) - intro_dur - 0.35, float(cfg.max_clip_seconds)))
+    min_body_dur = min(max(22.0, cfg.min_clip_seconds - 4.0), max(22.0, max_body_dur - 2.0))
+    snapped_dur, opening_line, final_sentence = snap_clip_end_to_sentence(
+        words,
+        target_dur=min(planned_dur, max_body_dur),
+        max_source_dur=planned_dur + 9.5,
+        min_dur=min_body_dur,
+        max_dur=max_body_dur,
+    )
+    middle_excerpt = _extract_middle_excerpt(words)
+    print(f"    -> Word-sync: {len(words)} ms-words | Body: {snapped_dur:.1f}s | Total: {snapped_dur + intro_dur:.1f}s")
+    print(f"       Opening: \"{opening_line[:85]}\"")
+    print(f"       Final:   \"{final_sentence[:85]}\"")
+
+    reframe_includes_intro = bool(intro_dur > 0.2 and dl.preroll_sec >= intro_dur - 0.05)
+    if reframe_includes_intro:
+        reframe_start = max(0.0, dl.video_trim_sec - intro_dur)
+        reframe_dur = intro_dur + snapped_dur
+    else:
+        reframe_start = dl.video_trim_sec
+        reframe_dur = snapped_dur
+
+    reframe = analyze_face_reframe(
+        dl.video_path,
+        duration_sec=reframe_dur,
+        start_offset_sec=reframe_start,
+    )
+    print(
+        f"    -> Face-tracking: {len(reframe.segments)} shots | face_present={reframe.face_present_ratio:.0%} | "
+        f"no_face_windows={len(reframe.no_face_windows)}"
+    )
+
+    final_cues = _merge_no_face_broll_cues(plan_for_mode.broll_cues, reframe.no_face_windows, snapped_dur)
+    broll_files: list[tuple[BRollCue, Path]] = []
+    if (cfg.pixabay_api_key or cfg.pexels_api_key) and final_cues:
+        for cue in final_cues:
+            bpath = fetch_stock_broll_clip(
+                query=cue.query,
+                cache_dir=broll_cache,
+                pixabay_api_key=cfg.pixabay_api_key,
+                pexels_api_key=cfg.pexels_api_key,
+            )
+            if bpath is not None:
+                broll_files.append((cue, bpath))
+        print(f"    -> B-Roll: fetched {len(broll_files)}/{len(final_cues)} HD cutaways")
+
+    cand_mp4 = batch_dir / f"clip_{slot_index}_{meta.pillar}_{meta.video_id}_c{cand_i}{tag_suffix}.mp4"
+    print(f"    -> Rendering v4 MP4 ({hook_mode} + face-track + normalized music)...")
+    render_vertical_clip(
+        cfg=cfg,
+        source_video_path=dl.video_path,
+        audio_source_path=dl.audio_path,
+        video_trim_sec=dl.video_trim_sec,
+        audio_trim_sec=dl.audio_trim_sec,
+        segments=segments,
+        clip=plan_for_mode,
+        output_mp4=cand_mp4,
+        broll_files=broll_files,
+        whisper_words=words,
+        teaser_words=None,
+        teaser_offset_sec=0.0,
+        teaser_dur_sec=0.0,
+        narrator_track=narrator_track,
+        preroll_sec=dl.preroll_sec,
+        reframe_includes_intro=reframe_includes_intro,
+        reframe_plan=reframe,
+        clip_duration=snapped_dur,
+        source_is_presliced=True,
+    )
+    size_mb = cand_mp4.stat().st_size / (1024 * 1024)
+    music_path = resolve_music_track((cfg.assets_dir / "audio").resolve(), plan_for_mode.mood)
+    music_name = music_path.name if music_path else "none"
+
+    audit: InspectionResult = inspect_rendered_clip(
+        cfg=cfg,
+        mp4_path=cand_mp4,
+        duration_sec=snapped_dur + intro_dur,
+        opening_line=opening_line,
+        final_sentence=final_sentence,
+        source_resolution=dl.resolution,
+        broll_count=len(broll_files),
+        music_track=music_name,
+        face_present_ratio=reframe.face_present_ratio,
+        pillar=meta.pillar,
+        hook_mode=hook_mode,
+        narrator_voice=(narrator_track.voice_persona if narrator_track else ""),
+        narrator_script=(narrator_track.script if narrator_track else ""),
+        intro_dur_sec=intro_dur,
+        handoff_gap_sec=(narrator_track.handoff_pause_sec if narrator_track else 0.0),
+        middle_excerpt=middle_excerpt,
+        is_paid_campaign=(campaign is not None),
+        min_pass_score=min_pass_score,
+    )
+    verdict = "PASS" if audit.passed else "REJECT"
+    print(
+        f"    -> [AI VIDEO AUDITOR] {verdict} ({audit.score}/10 | hook3s={audit.hook_eyes_closed_ok} | "
+        f"handoff={audit.handoff_and_voice_ok} | arc={audit.story_arc_complete} | "
+        f"framing={audit.framing_ok} | ending={audit.ending_complete}): {audit.critique}"
+    )
+
+    return {
+        "pillar": meta.pillar,
+        "source_video": {
+            "video_id": meta.video_id,
+            "title": meta.title,
+            "channel": meta.channel,
+            "url": meta.url,
+            "resolution": f"{dl.resolution[0]}x{dl.resolution[1]}",
+        },
+        "clip": plan_for_mode.to_dict(),
+        "duration_sec": snapped_dur,
+        "intro_dur_sec": intro_dur,
+        "total_duration_sec": round(snapped_dur + intro_dur, 2),
+        "opening_line": opening_line,
+        "final_sentence": final_sentence,
+        "music_track": music_name,
+        "broll_count": len(broll_files),
+        "face_present_ratio": reframe.face_present_ratio,
+        "inspection": audit.to_dict(),
+        "mp4_path": str(cand_mp4),
+        "size_mb": round(size_mb, 2),
+    }
+
+
+def _produce_verified_clip_across_pool(
+    *,
+    cfg: StudioConfig,
+    source_pool: list[SourceVideo],
+    claimed_video_ids: set[str],
     slot_index: int,
     slot_utc: datetime,
     batch_dir: Path,
@@ -71,199 +252,177 @@ def _produce_verified_clip_for_video(
     dry_run: bool,
     send_videos_to_telegram: bool,
     campaign: CampaignSpec | None = None,
-    max_candidates: int = 3,
+    max_candidates: int = 5,
+    hook_mode_override: str = "auto",
+    min_pass_score: int = 9,
 ) -> dict[str, Any]:
-    """Curate top candidates from a source video, render in 4K v3, and pass AI Creative Director audit."""
-    meta, segments, all_words = fetch_video_metadata_and_transcript(source_meta.url, pillar=source_meta.pillar)
-    print(
-        f"\n[PILLAR:{meta.pillar.upper()}] '{meta.title}' ({meta.channel}, {meta.view_count:,} views, "
-        f"{len(segments)} segs, {len(all_words)} ms-words)"
-    )
-
-    plans = curate_viral_clips(cfg, meta, segments)
+    """Chase candidates and backup episodes relentlessly until the AI Auditor certifies a 9/10 or 10/10 hit."""
+    slot_t0 = time.monotonic()
     best_record: dict[str, Any] | None = None
-    best_score = -1
+    best_key = (-1, -1, -1)
+    episode_errors: list[str] = []
+    tried_any = False
 
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
-        tmp_path = Path(tmp_dir)
-        broll_cache = tmp_path / "broll"
+    for ep_idx, source_meta in enumerate(source_pool, start=1):
+        if source_meta.video_id in claimed_video_ids:
+            continue
+        if ep_idx > 1 and (time.monotonic() - slot_t0) > 1200.0:
+            print(f"  [SLOT #{slot_index}] Elapsed > 20m; locking highest-scoring candidate rendered so far.")
+            break
+        tried_any = True
 
-        for cand_i, raw_plan in enumerate(plans[:max_candidates], start=1):
-            # Ensure distinct music mood across the 3 daily clips
-            mood = raw_plan.mood
-            if mood in used_moods:
-                mood = next((m for m in VALID_MOODS if m not in used_moods), VALID_MOODS[slot_index % len(VALID_MOODS)])
-            # Snap clip start cleanly to the beginning of a complete sentence (zero mid-sentence openings!)
-            snapped_start = snap_clip_start_to_sentence(all_words, raw_plan.start_sec)
-            plan = replace(raw_plan, index=slot_index, start_sec=snapped_start, mood=mood)
-
+        try:
+            meta, segments, all_words = fetch_video_metadata_and_transcript(source_meta.url, pillar=source_meta.pillar)
             print(
-                f"  [CAND #{cand_i}] [{plan.start_sec:.0f}s->{plan.end_sec:.0f}s | Score={plan.viral_score} | mood={plan.mood}] "
-                f"{plan.hook_banner}"
+                f"\n[SLOT #{slot_index} | EP #{ep_idx} | PILLAR:{meta.pillar.upper()}] '{meta.title}' "
+                f"({meta.channel}, {meta.view_count:,} views, {len(segments)} segs, {len(all_words)} ms-words)"
             )
+            plans = curate_viral_clips(cfg, meta, segments, max_candidates=max_candidates)
+        except Exception as err:
+            episode_errors.append(f"{source_meta.title[:40]}: {err}")
+            print(f"  [EP #{ep_idx} ERROR] {err}")
+            continue
 
-            slice_base = tmp_path / f"slice_4k_{meta.video_id}_{cand_i}.mp4"
-            print("    -> Pulling 1440p/4K sync-locked HLS streams...")
-            dl = download_4k_clip_slice(
-                url=meta.url,
-                start_sec=plan.start_sec,
-                end_sec=plan.end_sec,
-                output_path=slice_base,
-                pad_after_sec=10.0,
-            )
-            src_res = dl.resolution
-            slice_mb = (dl.video_path.stat().st_size + dl.audio_path.stat().st_size) / (1024 * 1024)
-            print(
-                f"    -> Downloaded streams: {src_res[0]}x{src_res[1]} ({slice_mb:.1f} MB | "
-                f"v_trim={dl.video_trim_sec:.2f}s, a_trim={dl.audio_trim_sec:.2f}s)"
-            )
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            broll_cache = tmp_path / "broll"
 
-            # 1. Millisecond word timestamps (YouTube json3) + complete-sentence ending snap
-            planned_dur = max(25.0, plan.end_sec - plan.start_sec)
-            words = slice_words_for_clip(all_words, clip_start_sec=plan.start_sec, max_window_sec=planned_dur + 10.0)
-            snapped_dur, opening_line, final_sentence = snap_clip_end_to_sentence(
-                words,
-                target_dur=planned_dur,
-                max_source_dur=planned_dur + 9.5,
-                min_dur=max(24.0, cfg.min_clip_seconds - 4.0),
-                max_dur=float(cfg.max_clip_seconds),
-            )
-            print(f"    -> Word-sync: {len(words)} ms-words | Snapped duration: {snapped_dur:.1f}s")
-            print(f"       Opening: \"{opening_line[:85]}\"")
-            print(f"       Final:   \"{final_sentence[:85]}\"")
+            for cand_i, raw_plan in enumerate(plans[:max_candidates], start=1):
+                mood = raw_plan.mood
+                if mood in used_moods:
+                    mood = next((m for m in VALID_MOODS if m not in used_moods), VALID_MOODS[slot_index % len(VALID_MOODS)])
+                snapped_start = snap_clip_start_to_sentence(all_words, raw_plan.start_sec)
+                plan = replace(raw_plan, index=slot_index, start_sec=snapped_start, mood=mood)
 
-            # 1b. Snap 2.5s Climax Teaser cold open cleanly to exact word/phrase boundaries
-            t_off, t_dur, teaser_words, teaser_text = snap_teaser_to_phrase(
-                words,
-                raw_offset_sec=plan.teaser_offset_sec,
-                raw_dur_sec=plan.teaser_duration_sec,
-                clip_dur=snapped_dur,
-            )
-            print(f"       Teaser ({t_dur:.1f}s @ +{t_off:.1f}s): \"{teaser_text}\"")
+                if hook_mode_override in {"narrator_intro", "native_hook"}:
+                    eff_mode = hook_mode_override
+                else:
+                    eff_mode = plan.hook_mode
 
-            # 2. OpenCV face-centered auto-reframe (aligned to exact video_trim_sec!)
-            reframe = analyze_face_reframe(
-                dl.video_path,
-                duration_sec=snapped_dur,
-                start_offset_sec=dl.video_trim_sec,
-            )
-            print(
-                f"    -> Face-tracking: {len(reframe.segments)} shots | face_present={reframe.face_present_ratio:.0%} | "
-                f"no_face_windows={len(reframe.no_face_windows)}"
-            )
+                print(
+                    f"  [CAND #{cand_i}] [{plan.start_sec:.0f}s->{plan.end_sec:.0f}s | mode={eff_mode} | "
+                    f"voice={plan.narrator_voice} | Score={plan.viral_score}] {plan.hook_banner}"
+                )
 
-            # 3. Fetch 2-3 HD stock B-roll cutaways
-            final_cues = _merge_no_face_broll_cues(plan.broll_cues, reframe.no_face_windows, snapped_dur)
-            broll_files: list[tuple[BRollCue, Path]] = []
-            if (cfg.pixabay_api_key or cfg.pexels_api_key) and final_cues:
-                for cue in final_cues:
-                    bpath = fetch_stock_broll_clip(
-                        query=cue.query,
-                        cache_dir=broll_cache,
-                        pixabay_api_key=cfg.pixabay_api_key,
-                        pexels_api_key=cfg.pexels_api_key,
+                # Pre-download 6s before start_sec when a narrator script exists so Smart Narrator Rescue never re-downloads!
+                need_preroll = (eff_mode == "narrator_intro") or (len((plan.narrator_script or "").split()) >= 5)
+                slice_base = tmp_path / f"slice_4k_{meta.video_id}_{cand_i}.mp4"
+                print("    -> Pulling 1440p/4K sync-locked HLS streams...")
+                dl = download_4k_clip_slice(
+                    url=meta.url,
+                    start_sec=plan.start_sec,
+                    end_sec=plan.end_sec,
+                    output_path=slice_base,
+                    pad_after_sec=10.0,
+                    pad_before_sec=(6.5 if need_preroll else 0.0),
+                )
+                slice_mb = (dl.video_path.stat().st_size + dl.audio_path.stat().st_size) / (1024 * 1024)
+                print(
+                    f"    -> Downloaded streams: {dl.resolution[0]}x{dl.resolution[1]} ({slice_mb:.1f} MB | "
+                    f"v_trim={dl.video_trim_sec:.2f}s, preroll={dl.preroll_sec:.2f}s)"
+                )
+
+                rec = _render_and_audit_candidate(
+                    cfg=cfg,
+                    meta=meta,
+                    plan=plan,
+                    hook_mode=eff_mode,
+                    slot_index=slot_index,
+                    cand_i=cand_i,
+                    tag_suffix="",
+                    batch_dir=batch_dir,
+                    tmp_path=tmp_path,
+                    broll_cache=broll_cache,
+                    segments=segments,
+                    all_words=all_words,
+                    dl=dl,
+                    campaign=campaign,
+                    min_pass_score=min_pass_score,
+                )
+                ins = rec["inspection"]
+                rec_key = (1 if ins["passed"] else 0, int(ins["score"]), int(plan.viral_score))
+                if rec_key > best_key:
+                    best_key = rec_key
+                    best_record = rec
+
+                if ins["passed"]:
+                    break
+
+                # Smart Narrator Rescue: strong body/framing/ending + weak native 0-3s hook -> upgrade immediately to narrator_intro
+                if (
+                    eff_mode == "native_hook"
+                    and hook_mode_override == "auto"
+                    and not ins["hook_eyes_closed_ok"]
+                    and ins["framing_ok"]
+                    and ins["ending_complete"]
+                    and len((plan.narrator_script or "").split()) >= 5
+                ):
+                    print("    -> [AUDITOR RESCUE] Strong body/ending but weak native 0-3s hook; upgrading to NARRATOR_INTRO...")
+                    rescue_rec = _render_and_audit_candidate(
+                        cfg=cfg,
+                        meta=meta,
+                        plan=plan,
+                        hook_mode="narrator_intro",
+                        slot_index=slot_index,
+                        cand_i=cand_i,
+                        tag_suffix="_narr",
+                        batch_dir=batch_dir,
+                        tmp_path=tmp_path,
+                        broll_cache=broll_cache,
+                        segments=segments,
+                        all_words=all_words,
+                        dl=dl,
+                        campaign=campaign,
+                        min_pass_score=min_pass_score,
                     )
-                    if bpath is not None:
-                        broll_files.append((cue, bpath))
-                print(f"    -> B-Roll: fetched {len(broll_files)}/{len(final_cues)} HD cutaways")
+                    r_ins = rescue_rec["inspection"]
+                    r_key = (1 if r_ins["passed"] else 0, int(r_ins["score"]), int(plan.viral_score))
+                    if r_key > best_key:
+                        best_key = r_key
+                        best_record = rescue_rec
+                    if r_ins["passed"]:
+                        break
 
-            # 4. Render v3.5 4K-supersampled MP4 (2.5s climax teaser + 2-tier card + karaoke + normalized music!)
-            cand_mp4 = batch_dir / f"clip_{slot_index}_{meta.pillar}_{meta.video_id}_c{cand_i}.mp4"
-            print("    -> Rendering v3.5 MP4 (2.5s teaser + 2-tier card + face-track + normalized music)...")
-            render_vertical_clip(
-                cfg=cfg,
-                source_video_path=dl.video_path,
-                audio_source_path=dl.audio_path,
-                video_trim_sec=dl.video_trim_sec,
-                audio_trim_sec=dl.audio_trim_sec,
-                segments=segments,
-                clip=plan,
-                output_mp4=cand_mp4,
-                broll_files=broll_files,
-                whisper_words=words,
-                teaser_words=teaser_words,
-                teaser_offset_sec=t_off,
-                teaser_dur_sec=t_dur,
-                reframe_plan=reframe,
-                clip_duration=snapped_dur,
-                source_is_presliced=True,
-            )
-            size_mb = cand_mp4.stat().st_size / (1024 * 1024)
-            music_path = resolve_music_track((cfg.assets_dir / "audio").resolve(), plan.mood)
-            music_name = music_path.name if music_path else "none"
+        if best_record is not None and best_record["inspection"]["passed"]:
+            break
+        if ep_idx < len(source_pool):
+            print(f"  [CHASER] Episode #{ep_idx} did not reach {min_pass_score}/10 PASS — pulling backup episode...")
 
-            # 5. Built-in AI Creative Director Quality Gate (Gemini Vision inspects 5 keyframes + lines!)
-            audit: InspectionResult = inspect_rendered_clip(
-                cfg=cfg,
-                mp4_path=cand_mp4,
-                duration_sec=snapped_dur + t_dur,
-                opening_line=opening_line,
-                final_sentence=final_sentence,
-                source_resolution=src_res,
-                broll_count=len(broll_files),
-                music_track=music_name,
-                face_present_ratio=reframe.face_present_ratio,
-                pillar=meta.pillar,
-                teaser_text=teaser_text,
-            )
-            verdict = "PASS" if audit.passed else "REJECT"
-            print(
-                f"    -> [AI CREATIVE DIRECTOR] {verdict} ({audit.score}/10 | framing={audit.framing_ok} | "
-                f"ending={audit.ending_complete} | rewatch={audit.would_rewatch}): {audit.critique}"
-            )
+    if best_record is None:
+        detail = "; ".join(episode_errors) if episode_errors else ("all pool videos already claimed" if not tried_any else "no valid candidates")
+        raise RuntimeError(f"Slot #{slot_index} failed across episode pool: {detail}")
 
-            rec = {
-                "pillar": meta.pillar,
-                "source_video": {
-                    "video_id": meta.video_id,
-                    "title": meta.title,
-                    "channel": meta.channel,
-                    "url": meta.url,
-                    "resolution": f"{src_res[0]}x{src_res[1]}",
-                },
-                "clip": plan.to_dict(),
-                "duration_sec": snapped_dur,
-                "opening_line": opening_line,
-                "final_sentence": final_sentence,
-                "music_track": music_name,
-                "broll_count": len(broll_files),
-                "face_present_ratio": reframe.face_present_ratio,
-                "inspection": audit.to_dict(),
-                "mp4_path": str(cand_mp4),
-                "size_mb": round(size_mb, 2),
-            }
-
-            if audit.score > best_score:
-                best_score = audit.score
-                best_record = rec
-
-            if audit.passed:
-                break
-
-    assert best_record is not None
+    claimed_video_ids.add(best_record["source_video"]["video_id"])
     final_mp4 = Path(best_record["mp4_path"])
-    # Rename winning candidate to clean canonical name
-    canonical_mp4 = batch_dir / f"clip_{slot_index}_{meta.pillar}_{meta.video_id}.mp4"
+    canonical_mp4 = batch_dir / f"clip_{slot_index}_{best_record['pillar']}_{best_record['source_video']['video_id']}.mp4"
     if final_mp4 != canonical_mp4:
         if canonical_mp4.is_file():
             canonical_mp4.unlink()
         final_mp4.rename(canonical_mp4)
         best_record["mp4_path"] = str(canonical_mp4)
 
-    used_moods.add(best_record["clip"]["mood"])
+    win_clip = best_record["clip"]
+    used_moods.add(win_clip["mood"])
     win_plan = ViralClipPlan(
         index=slot_index,
-        start_sec=best_record["clip"]["start_sec"],
-        end_sec=best_record["clip"]["end_sec"],
-        viral_score=best_record["clip"]["viral_score"],
-        hook_banner=best_record["clip"]["hook_banner"],
-        youtube_title=best_record["clip"]["youtube_title"],
-        tiktok_caption=best_record["clip"]["tiktok_caption"],
-        facebook_caption=best_record["clip"]["facebook_caption"],
-        hashtags=tuple(best_record["clip"]["hashtags"]),
-        why_viral=best_record["clip"]["why_viral"],
-        mood=best_record["clip"]["mood"],
-        end_cta=best_record["clip"]["end_cta"],
+        start_sec=win_clip["start_sec"],
+        end_sec=win_clip["end_sec"],
+        viral_score=win_clip["viral_score"],
+        hook_banner=win_clip["hook_banner"],
+        youtube_title=win_clip["youtube_title"],
+        tiktok_caption=win_clip["tiktok_caption"],
+        facebook_caption=win_clip["facebook_caption"],
+        hashtags=tuple(win_clip["hashtags"]),
+        why_viral=win_clip["why_viral"],
+        mood=win_clip["mood"],
+        end_cta=win_clip.get("end_cta", "READ THAT AGAIN."),
+        speaker_context=win_clip.get("speaker_context", ""),
+        hook_mode=win_clip.get("hook_mode", "native_hook"),
+        narrator_voice=win_clip.get("narrator_voice", "male_authority"),
+        narrator_script=win_clip.get("narrator_script", ""),
+        story_beginning=win_clip.get("story_beginning", ""),
+        story_middle=win_clip.get("story_middle", ""),
+        story_ending=win_clip.get("story_ending", ""),
     )
 
     pub_res = schedule_clip_to_buffer(
@@ -289,16 +448,20 @@ def _produce_verified_clip_for_video(
     if send_videos_to_telegram:
         tags = " ".join(f"#{t}" for t in win_plan.hashtags)
         ins = best_record["inspection"]
+        sv = best_record["source_video"]
         camp_line = (
             f"PAID CAMPAIGN: {campaign.name} (${campaign.cpm_usd:.2f}/1K)\nSubmit: {campaign.submit_url}\n"
             if campaign
             else ""
         )
+        hook_label = (
+            f"NARRATOR ({win_plan.narrator_voice})" if win_plan.hook_mode == "narrator_intro" else "NATIVE"
+        )
         cap = (
-            f"[{cfg.studio_name} v3 | {meta.pillar.upper()}] Clip #{slot_index}\n"
+            f"[{cfg.studio_name} v4 | {best_record['pillar'].upper()}] Clip #{slot_index}\n"
             f"{camp_line}"
-            f"Source: {meta.channel} ({best_record['source_video']['resolution']})\n"
-            f"AI Director: {ins['score']}/10 ({'PASS' if ins['passed'] else 'BEST'})\n"
+            f"Source: {sv['channel']} ({sv['resolution']})\n"
+            f"Hook: {hook_label} | AI Auditor: {ins['score']}/10 ({'PASS' if ins['passed'] else 'BEST'})\n"
             f"Music: {best_record['music_track']} | B-Roll: {best_record['broll_count']}\n"
             f"YT: {win_plan.youtube_title}\n"
             f"{tags}"
@@ -313,6 +476,7 @@ def run_daily_batch(
     video_url: str | None = None,
     dry_run: bool = False,
     send_videos_to_telegram: bool = False,
+    hook_mode_override: str = "auto",
 ) -> dict[str, Any]:
     cfg = StudioConfig.load()
     state = StudioState(cfg.state_path)
@@ -320,53 +484,55 @@ def run_daily_batch(
     pending_store = PendingSubmissionsStore(Path("state/pending_submissions.json"))
     campaign_map: dict[str, CampaignSpec] = {}
 
-    print(f"\n=== {cfg.studio_name} v3 :: 3-Pillar 4K Autonomous Clipping Studio ({cfg.niche}) ===")
+    print(f"\n=== {cfg.studio_name} v4 :: 3-Act Storytelling + 9/10+ Autonomous Clipping Studio ({cfg.niche}) ===")
 
     if video_url:
-        targets = [
-            SourceVideo(
-                video_id="manual",
-                title="Explicit URL",
-                channel="Custom",
-                url=video_url,
-                duration_sec=0,
-                view_count=0,
-                pillar="custom",
-            )
+        slot_pools = [
+            [
+                SourceVideo(
+                    video_id="manual",
+                    title="Explicit URL",
+                    channel="Custom",
+                    url=video_url,
+                    duration_sec=0,
+                    view_count=0,
+                    pillar="custom",
+                )
+            ]
         ]
-    elif campaigns_path.is_file():
-        targets, campaign_map = discover_campaign_and_growth_videos(
+    else:
+        slot_pools, campaign_map = discover_slot_video_pools(
             cfg.sources_config_path,
-            campaigns_path,
+            campaigns_path if campaigns_path.is_file() else None,
             state,
             total_count=cfg.clips_per_day,
+            backups_per_slot=2,
         )
-        paid_n = sum(1 for t in targets if t.campaign_id)
-        growth_n = len(targets) - paid_n
-        print(f"[SCOUT] Selected {len(targets)} fresh videos ({paid_n} Paid Content Rewards + {growth_n} Growth):")
-        for t in targets:
-            tag = f"PAID:{t.campaign_id.upper()}" if t.campaign_id else f"GROWTH:{t.pillar.upper()}"
-            print(f"  - [{tag}] '{t.title}' ({t.channel}, {t.view_count:,} views)")
-    else:
-        targets = discover_pillar_videos(cfg.sources_config_path, state, count=cfg.clips_per_day)
-        print(f"[SCOUT] Selected {len(targets)} fresh videos across distinct pillars:")
-        for t in targets:
-            print(f"  - [{t.pillar.upper()}] '{t.title}' ({t.channel}, {t.view_count:,} views)")
+        paid_n = sum(1 for pool in slot_pools if pool and pool[0].campaign_id)
+        growth_n = len(slot_pools) - paid_n
+        print(f"[SCOUT] Built {len(slot_pools)} slot pools ({paid_n} Paid Content Rewards + {growth_n} Growth):")
+        for s_idx, pool in enumerate(slot_pools, start=1):
+            prim = pool[0]
+            tag = f"PAID:{prim.campaign_id.upper()}" if prim.campaign_id else f"GROWTH:{prim.pillar.upper()}"
+            print(f"  - Slot #{s_idx} [{tag}] '{prim.title}' ({prim.channel}, {prim.view_count:,} views) + {len(pool) - 1} backups")
 
     day_stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    batch_dir = cfg.output_dir / f"{day_stamp}_v3_batch"
+    batch_dir = cfg.output_dir / f"{day_stamp}_v4_batch"
     batch_dir.mkdir(parents=True, exist_ok=True)
-    slots = compute_schedule_slots_utc(cfg.post_slots_utc, len(targets))
+    slots = compute_schedule_slots_utc(cfg.post_slots_utc, len(slot_pools))
 
     rendered_items: list[dict[str, Any]] = []
     pillar_errors: list[str] = []
     used_moods: set[str] = set()
-    for idx, (src, slot_utc) in enumerate(zip(targets, slots), start=1):
-        camp = campaign_map.get(src.campaign_id) if src.campaign_id else None
+    claimed_video_ids: set[str] = set()
+    for idx, (pool, slot_utc) in enumerate(zip(slot_pools, slots), start=1):
+        prim = pool[0]
+        camp = campaign_map.get(prim.campaign_id) if prim.campaign_id else None
         try:
-            rec = _produce_verified_clip_for_video(
+            rec = _produce_verified_clip_across_pool(
                 cfg=cfg,
-                source_meta=src,
+                source_pool=pool,
+                claimed_video_ids=claimed_video_ids,
                 slot_index=idx,
                 slot_utc=slot_utc,
                 batch_dir=batch_dir,
@@ -374,6 +540,9 @@ def run_daily_batch(
                 dry_run=dry_run,
                 send_videos_to_telegram=send_videos_to_telegram,
                 campaign=camp,
+                max_candidates=5,
+                hook_mode_override=hook_mode_override,
+                min_pass_score=9,
             )
             rendered_items.append(rec)
             if not dry_run:
@@ -393,7 +562,7 @@ def run_daily_batch(
                         source_video_id=sv["video_id"],
                     )
         except Exception as err:
-            err_msg = f"Pillar {src.pillar} ({src.channel}): {err}"
+            err_msg = f"Slot #{idx} ({prim.pillar}/{prim.channel}): {err}"
             pillar_errors.append(err_msg)
             print(f"  [ERROR] {err_msg}")
 
@@ -414,33 +583,34 @@ def run_daily_batch(
             )
         else:
             snippet = "\n".join(f"- {e[:160]}" for e in pillar_errors[:3])
-            alert = f"[{cfg.studio_name}] Daily Batch Failed (0 clips rendered):\n{snippet}"
+            alert = f"[{cfg.studio_name} v4] Daily Batch Failed (0 clips rendered):\n{snippet}"
         try:
             send_telegram_text(cfg, alert)
         except Exception as tg_err:
             print(f"  [WARN] Could not send Telegram failure alert: {tg_err}")
-        raise RuntimeError("No v3 clips succeeded in this batch.")
+        raise RuntimeError("No v4 clips succeeded in this batch.")
 
     manifest = {
         "studio": cfg.studio_name,
-        "engine_version": "v3",
+        "engine_version": "v4",
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "clips": rendered_items,
     }
     (batch_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
     lines = [
-        f"[{cfg.studio_name} v3] 3-Pillar 4K Batch Complete!",
-        f"Rendered: {len(rendered_items)} inspected vertical clips",
+        f"[{cfg.studio_name} v4] 3-Act 9/10+ Batch Complete!",
+        f"Rendered: {len(rendered_items)} audited vertical clips",
     ]
     for item in rendered_items:
         c = item["clip"]
         ins = item["inspection"]
         sv = item["source_video"]
         st = item["publish"]["status"]
+        hook_tag = "NARRATOR" if c.get("hook_mode") == "narrator_intro" else "NATIVE"
         lines.append(
-            f"• #{c['index']} [{item['pillar'].upper()}] {sv['channel']} ({sv['resolution']}) "
-            f"| AI Director {ins['score']}/10 | {c['youtube_title']} [{st}]"
+            f"• #{c['index']} [{item['pillar'].upper()} | {hook_tag}] {sv['channel']} ({sv['resolution']}) "
+            f"| AI Auditor {ins['score']}/10 | {c['youtube_title']} [{st}]"
         )
     summary_text = "\n".join(lines)
     print("\n" + summary_text)
@@ -449,13 +619,19 @@ def run_daily_batch(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="August House v3 — Autonomous 3-Pillar 4K Clipping Studio")
+    parser = argparse.ArgumentParser(description="Monolith Mind v4 — 3-Act Storytelling Autonomous Clipping Studio")
     parser.add_argument("--url", default=None, help="Optional specific YouTube URL instead of 3-pillar auto-discovery")
     parser.add_argument("--dry-run", action="store_true", help="Render clips locally without posting to Buffer")
     parser.add_argument(
         "--send-telegram-videos",
         action="store_true",
         help="Also upload rendered preview MP4 clips directly to Telegram",
+    )
+    parser.add_argument(
+        "--hook-mode",
+        choices=("auto", "narrator_intro", "native_hook"),
+        default="auto",
+        help="Override v4 opening hook mode (auto lets Curator + Auditor decide)",
     )
     parser.add_argument(
         "--send-file",
@@ -466,7 +642,7 @@ def main() -> None:
     if args.send_file:
         cfg = StudioConfig.load()
         target = Path(args.send_file)
-        cap = f"[{cfg.studio_name} v3 | BUSINESS_SCALE] Clip #2 (2560x1440 Sync-Locked)\nAlex Hormozi — Why Hard Hurdles Make You Rich\n#Business #Wealth #Scale #Mindset"
+        cap = f"[{cfg.studio_name} v4 | BUSINESS_SCALE] Clip #2 (2560x1440 Sync-Locked)\nAlex Hormozi — Why Hard Hurdles Make You Rich\n#Business #Wealth #Scale #Mindset"
         send_telegram_video(cfg, target, cap)
         print(f"[TELEGRAM] Sent {target.name} ({target.stat().st_size / (1024 * 1024):.1f} MB)")
         return
@@ -474,6 +650,7 @@ def main() -> None:
         video_url=args.url,
         dry_run=args.dry_run,
         send_videos_to_telegram=args.send_telegram_videos,
+        hook_mode_override=args.hook_mode,
     )
 
 

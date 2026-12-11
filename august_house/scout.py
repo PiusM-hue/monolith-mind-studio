@@ -46,6 +46,7 @@ class DownloadedSlice:
     video_trim_sec: float
     audio_trim_sec: float
     resolution: tuple[int, int]
+    preroll_sec: float = 0.0
 
 
 def _cookies_file() -> str | None:
@@ -205,6 +206,65 @@ def discover_pillar_videos(
     return selected
 
 
+def _scan_campaign_candidates(
+    camp: CampaignSpec,
+    state: StudioState,
+    seen_ids: set[str],
+) -> list[SourceVideo]:
+    """Scan a paid campaign YouTube channel for unclipped candidate episodes sorted by views."""
+    import yt_dlp  # type: ignore
+
+    ydl_opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "playlistend": camp.lookback_videos,
+    }
+    cands: list[SourceVideo] = []
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        try:
+            info = ydl.extract_info(camp.source_channel, download=False)
+        except Exception as err:
+            print(f"  [SCOUT WARN] Campaign {camp.id} channel scan failed: {err}")
+            info = None
+    if not info:
+        return cands
+
+    for entry in (info.get("entries") or []):
+        if not entry or not entry.get("id"):
+            continue
+        vid = str(entry["id"])
+        if vid in seen_ids or state.is_processed(vid):
+            continue
+        title = str(entry.get("title") or vid)
+        if camp.title_must_include:
+            t_low = title.lower()
+            if not any(kw.lower() in t_low for kw in camp.title_must_include):
+                continue
+        dur = int(entry.get("duration") or 0)
+        if dur and not (camp.min_duration_seconds <= dur <= camp.max_duration_seconds):
+            continue
+        views = int(entry.get("view_count") or 0)
+        url = entry.get("url") or f"https://www.youtube.com/watch?v={vid}"
+        if not url.startswith("http"):
+            url = f"https://www.youtube.com/watch?v={vid}"
+        cands.append(
+            SourceVideo(
+                video_id=vid,
+                title=title,
+                channel=camp.name,
+                url=url,
+                duration_sec=dur,
+                view_count=views,
+                pillar=camp.pillar,
+                campaign_id=camp.id,
+            )
+        )
+
+    cands.sort(key=lambda v: v.view_count, reverse=True)
+    return cands
+
+
 def discover_campaign_and_growth_videos(
     sources_path: Path,
     campaigns_path: Path,
@@ -213,8 +273,6 @@ def discover_campaign_and_growth_videos(
     total_count: int = 3,
 ) -> tuple[list[SourceVideo], dict[str, CampaignSpec]]:
     """Fill paid Content Rewards campaign slots first, then fill remaining slots with viral growth videos."""
-    import yt_dlp  # type: ignore
-
     _yt_id, enabled_campaigns = load_campaigns_config(campaigns_path)
     campaign_map: dict[str, CampaignSpec] = {c.id: c for c in enabled_campaigns}
     selected: list[SourceVideo] = []
@@ -226,55 +284,7 @@ def discover_campaign_and_growth_videos(
         want = min(camp.daily_slots, total_count - len(selected))
         if want <= 0:
             continue
-
-        ydl_opts: dict[str, Any] = {
-            "quiet": True,
-            "no_warnings": True,
-            "extract_flat": True,
-            "playlistend": camp.lookback_videos,
-        }
-        cands: list[SourceVideo] = []
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            try:
-                info = ydl.extract_info(camp.source_channel, download=False)
-            except Exception as err:
-                print(f"  [SCOUT WARN] Campaign {camp.id} channel scan failed: {err}")
-                info = None
-        if not info:
-            continue
-
-        for entry in (info.get("entries") or []):
-            if not entry or not entry.get("id"):
-                continue
-            vid = str(entry["id"])
-            if vid in seen_ids or state.is_processed(vid):
-                continue
-            title = str(entry.get("title") or vid)
-            if camp.title_must_include:
-                t_low = title.lower()
-                if not any(kw.lower() in t_low for kw in camp.title_must_include):
-                    continue
-            dur = int(entry.get("duration") or 0)
-            if dur and not (camp.min_duration_seconds <= dur <= camp.max_duration_seconds):
-                continue
-            views = int(entry.get("view_count") or 0)
-            url = entry.get("url") or f"https://www.youtube.com/watch?v={vid}"
-            if not url.startswith("http"):
-                url = f"https://www.youtube.com/watch?v={vid}"
-            cands.append(
-                SourceVideo(
-                    video_id=vid,
-                    title=title,
-                    channel=camp.name,
-                    url=url,
-                    duration_sec=dur,
-                    view_count=views,
-                    pillar=camp.pillar,
-                    campaign_id=camp.id,
-                )
-            )
-
-        cands.sort(key=lambda v: v.view_count, reverse=True)
+        cands = _scan_campaign_candidates(camp, state, seen_ids)
         for c in cands[:want]:
             selected.append(c)
             seen_ids.add(c.video_id)
@@ -292,6 +302,77 @@ def discover_campaign_and_growth_videos(
     if not selected:
         raise RuntimeError("No unclipped campaign or growth videos found.")
     return selected, campaign_map
+
+
+def discover_slot_video_pools(
+    sources_path: Path,
+    campaigns_path: Path | None,
+    state: StudioState,
+    *,
+    total_count: int = 3,
+    backups_per_slot: int = 2,
+) -> tuple[list[list[SourceVideo]], dict[str, CampaignSpec]]:
+    """Build per-slot ordered episode pools (primary + backups) so the pipeline can chase 9/10+ hits."""
+    pools: list[list[SourceVideo]] = []
+    campaign_map: dict[str, CampaignSpec] = {}
+    used_primaries: set[str] = set()
+
+    if campaigns_path is not None and campaigns_path.is_file():
+        _yt_id, enabled_campaigns = load_campaigns_config(campaigns_path)
+        campaign_map = {c.id: c for c in enabled_campaigns}
+        for camp in enabled_campaigns:
+            if len(pools) >= total_count:
+                break
+            want = min(camp.daily_slots, total_count - len(pools))
+            if want <= 0:
+                continue
+            cands = _scan_campaign_candidates(camp, state, used_primaries)
+            primaries = cands[:want]
+            backups = cands[want:]
+            for p in primaries:
+                used_primaries.add(p.video_id)
+            for s_idx, primary in enumerate(primaries):
+                slot_pool = [primary]
+                # Distribute backup episodes round-robin first so slots don't collide on backups
+                for b_idx in range(backups_per_slot):
+                    pick_pos = s_idx + b_idx * want
+                    if pick_pos < len(backups):
+                        slot_pool.append(backups[pick_pos])
+                for extra in backups:
+                    if len(slot_pool) >= 1 + backups_per_slot:
+                        break
+                    if all(x.video_id != extra.video_id for x in slot_pool):
+                        slot_pool.append(extra)
+                pools.append(slot_pool)
+
+    remaining = total_count - len(pools)
+    if remaining > 0:
+        growth_cands = discover_pillar_videos(
+            sources_path,
+            state,
+            count=max(remaining * (1 + backups_per_slot) + 2, 6),
+        )
+        fresh_growth = [g for g in growth_cands if g.video_id not in used_primaries]
+        primaries = fresh_growth[:remaining]
+        backups = fresh_growth[remaining:]
+        for p in primaries:
+            used_primaries.add(p.video_id)
+        for s_idx, primary in enumerate(primaries):
+            slot_pool = [primary]
+            for b_idx in range(backups_per_slot):
+                pick_pos = s_idx + b_idx * max(1, remaining)
+                if pick_pos < len(backups):
+                    slot_pool.append(backups[pick_pos])
+            for extra in backups:
+                if len(slot_pool) >= 1 + backups_per_slot:
+                    break
+                if all(x.video_id != extra.video_id for x in slot_pool):
+                    slot_pool.append(extra)
+            pools.append(slot_pool)
+
+    if not pools:
+        raise RuntimeError("No unclipped campaign or growth videos found.")
+    return pools, campaign_map
 
 
 def discover_fresh_video(sources_path: Path, state: StudioState) -> SourceVideo:
@@ -464,16 +545,19 @@ def download_4k_clip_slice(
     end_sec: float,
     output_path: Path,
     pad_after_sec: float = 8.0,
+    pad_before_sec: float = 0.0,
 ) -> DownloadedSlice:
     """Download ONLY the exact 1440p/4K/1080p video & audio HLS chunks with ZERO keyframe sync drift.
 
     Keeps video & audio streams un-reencoded and un-trimmed so editor.py trims both at the
     exact decoded millisecond (0.00s lip-sync and caption-sync error!).
+    When pad_before_sec > 0, pulls pre-roll footage before start_sec while keeping trim_sec anchored at start_sec.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    slice_start = max(0.0, start_sec)
-    slice_dur = max(10.0, (end_sec - slice_start) + pad_after_sec)
-    slice_end = slice_start + slice_dur
+    req_start = max(0.0, start_sec - max(0.0, pad_before_sec))
+    actual_preroll = round(max(0.0, start_sec - req_start), 3)
+    slice_dur = max(10.0, (end_sec - req_start) + pad_after_sec)
+    slice_end = req_start + slice_dur
     js_args = _js_runtime_args()
 
     # Prefer 1440p (2560x1440, fast ~20MB + razor-sharp!) -> 4K 2160p -> 1080p HLS playlists
@@ -510,18 +594,21 @@ def download_4k_clip_slice(
             continue
 
         try:
-            v_t0, _vn = _download_hls_range_python(stream_urls[0], slice_start, slice_end, v_raw)
-            a_t0, _an = _download_hls_range_python(stream_urls[1], slice_start, slice_end, a_raw)
+            v_t0, _vn = _download_hls_range_python(stream_urls[0], req_start, slice_end, v_raw)
+            a_t0, _an = _download_hls_range_python(stream_urls[1], req_start, slice_end, a_raw)
 
             if v_raw.is_file() and a_raw.is_file() and v_raw.stat().st_size > 150_000 and a_raw.stat().st_size > 20_000:
                 res = probe_video_resolution(v_raw)
                 if res[1] >= 1080:
+                    v_trim = round(max(0.0, start_sec - v_t0), 3)
+                    a_trim = round(max(0.0, start_sec - a_t0), 3)
                     return DownloadedSlice(
                         video_path=v_raw,
                         audio_path=a_raw,
-                        video_trim_sec=round(max(0.0, slice_start - v_t0), 3),
-                        audio_trim_sec=round(max(0.0, slice_start - a_t0), 3),
+                        video_trim_sec=v_trim,
+                        audio_trim_sec=a_trim,
                         resolution=res,
+                        preroll_sec=round(min(actual_preroll, v_trim), 3),
                     )
             last_err = "Downloaded HLS chunks were too small or < 1080p."
         except Exception as err:
@@ -539,7 +626,7 @@ def download_4k_clip_slice(
         "--no-part",
         *js_args,
         "--download-sections",
-        f"*{slice_start:.2f}-{slice_end:.2f}",
+        f"*{req_start:.2f}-{slice_end:.2f}",
         "--force-keyframes-at-cuts",
         "-f",
         "bestvideo[height<=1440][height>=1080]+bestaudio/bestvideo[height<=2160]+bestaudio/best",
@@ -555,9 +642,10 @@ def download_4k_clip_slice(
         return DownloadedSlice(
             video_path=dl_fallback,
             audio_path=dl_fallback,
-            video_trim_sec=0.0,
-            audio_trim_sec=0.0,
+            video_trim_sec=actual_preroll,
+            audio_trim_sec=actual_preroll,
             resolution=res,
+            preroll_sec=actual_preroll,
         )
     if fb_proc.stderr:
         last_err = fb_proc.stderr[-300:]

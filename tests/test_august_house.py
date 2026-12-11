@@ -177,6 +177,115 @@ AI agents will replace boring workflows fast.
             self.assertTrue(store.is_notified("yt_short_999"))
             self.assertEqual(store.match_pending_campaign("Why Global Banks Now Move $300B Onchain"), (None, None))
 
+    def test_narrator_persona_selection_follows_mentality_playbook(self) -> None:
+        from august_house.narrator import select_narrator_persona
+
+        self.assertEqual(select_narrator_persona("female_editorial", "dark_tension"), "female_editorial")
+        self.assertEqual(select_narrator_persona("male_authority", "future_tech"), "male_authority")
+        self.assertEqual(select_narrator_persona("", "future_tech"), "female_editorial")
+        self.assertEqual(select_narrator_persona("", "modern_pulse"), "female_editorial")
+        self.assertEqual(select_narrator_persona("", "dark_tension"), "male_authority")
+        self.assertEqual(select_narrator_persona("", "executive_piano"), "male_authority")
+
+    def test_curator_v4_sanitizes_dual_hook_modes_and_disables_random_midclip_teaser(self) -> None:
+        raw = [
+            {
+                "start_sec": 120.0,
+                "end_sec": 162.0,
+                "viral_score": 96,
+                "hook_mode": "narrator_intro",
+                "narrator_voice": "female_editorial",
+                "narrator_script": "Listen to how Onchain Capital breaks down why traditional exchanges act like monopolies.",
+                "story_beginning": "Narrator opens curiosity loop.",
+                "story_middle": "Guest explains settlement monopoly.",
+                "story_ending": "Guest lands on open finance inevitability.",
+                "hook_banner": "LEGAL EXCHANGE MONOPOLIES",
+                "teaser_offset_sec": 20.0,
+                "teaser_duration_sec": 2.5,
+            },
+            {
+                "start_sec": 240.0,
+                "end_sec": 285.0,
+                "viral_score": 91,
+                "hook_mode": "native_hook",
+                "narrator_voice": "male_authority",
+                "narrator_script": "Watch this breakdown of automated trading infrastructure.",
+                "hook_banner": "AUTOMATED FINANCE SCALE",
+            },
+        ]
+        plans = sanitize_clip_plans(raw, video_duration=600, min_sec=30, max_sec=58, max_clips=3)
+        self.assertEqual(len(plans), 2)
+        self.assertEqual(plans[0].hook_mode, "narrator_intro")
+        self.assertEqual(plans[0].narrator_voice, "female_editorial")
+        self.assertEqual(plans[0].teaser_duration_sec, 0.0)
+        self.assertEqual(plans[1].hook_mode, "native_hook")
+        self.assertEqual(plans[1].teaser_duration_sec, 0.0)
+        self.assertTrue(plans[0].story_beginning)
+
+    def test_ass_subtitles_v4_narrator_intro_leaves_clean_breath_gap_before_speaker(self) -> None:
+        plan = ViralClipPlan(
+            index=1,
+            start_sec=10.0,
+            end_sec=45.0,
+            viral_score=94,
+            hook_banner="WHY EXCHANGES LOSE",
+            youtube_title="Why Exchanges Lose",
+            tiktok_caption="Agree?",
+            facebook_caption="Watch.",
+            hashtags=("Finance",),
+            why_viral="Hook",
+            hook_mode="narrator_intro",
+        )
+        narr_words = [
+            WordToken(0.05, 0.45, "Listen"),
+            WordToken(0.45, 0.90, "closely."),
+        ]
+        spk_words = [
+            WordToken(0.05, 0.45, "Traditional"),
+            WordToken(0.45, 0.95, "rails"),
+        ]
+        ass = build_ass_subtitles(
+            segments=[],
+            clip=plan,
+            whisper_words=spk_words,
+            narrator_words=narr_words,
+            narrator_speech_dur=1.0,
+            narrator_intro_dur=1.25,
+            clip_duration=35.0,
+        )
+        # Narrator line runs inside [0.00, 1.00], silent gap [1.00, 1.25], speaker starts at >= 0:00:01.30
+        self.assertIn("0:00:00.05", ass)
+        self.assertIn("0:00:01.30", ass)
+        self.assertIn("TRADITIONAL", ass)
+
+    def test_inspector_v4_rejects_8_out_of_10_and_requires_9_plus(self) -> None:
+        from august_house.inspector import evaluate_audit_payload
+
+        eight_payload = {
+            "score": 8,
+            "passed": True,
+            "framing_ok": True,
+            "ending_complete": True,
+            "would_rewatch": True,
+            "hook_eyes_closed_ok": True,
+            "handoff_and_voice_ok": True,
+            "story_arc_complete": True,
+            "critique": "Decent 8/10.",
+        }
+        res8 = evaluate_audit_payload(eight_payload, min_pass_score=9)
+        self.assertFalse(res8.passed)
+        self.assertEqual(res8.score, 8)
+
+        nine_payload = dict(eight_payload, score=9, critique="Elite 9/10.")
+        res9 = evaluate_audit_payload(nine_payload, min_pass_score=9)
+        self.assertTrue(res9.passed)
+        self.assertEqual(res9.score, 9)
+
+        weak_hook_payload = dict(nine_payload, hook_eyes_closed_ok=False)
+        res_fail = evaluate_audit_payload(weak_hook_payload, min_pass_score=9)
+        self.assertFalse(res_fail.passed)
+        self.assertLessEqual(res_fail.score, 7)
+
 
 if __name__ == "__main__":
     unittest.main()

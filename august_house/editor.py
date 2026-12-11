@@ -8,6 +8,7 @@ from pathlib import Path
 
 from august_house.config import StudioConfig
 from august_house.curator import BRollCue, ViralClipPlan
+from august_house.narrator import NarratorTrack
 from august_house.reframe import ReframePlan
 from august_house.scout import TranscriptSegment
 from august_house.transcribe import WordToken
@@ -106,15 +107,19 @@ def build_ass_subtitles(
     whisper_words: list[WordToken] | None = None,
     teaser_words: list[WordToken] | None = None,
     teaser_dur: float = 0.0,
+    narrator_words: list[WordToken] | None = None,
+    narrator_speech_dur: float = 0.0,
+    narrator_intro_dur: float = 0.0,
     clip_duration: float | None = None,
     watermark_text: str = "",
     width: int = 1080,
     height: int = 1920,
     burn_watermark: bool = False,
 ) -> str:
-    """Build v3.5 Cinema ASS captions: 2-tier authority card, 2.5s climax teaser, millisecond karaoke & rewatch CTA."""
+    """Build v4 Cinema ASS captions: 2-tier authority card, narrator/native intro karaoke, speaker karaoke & rewatch CTA."""
     main_dur = max(1.0, clip_duration if clip_duration is not None else (clip.end_sec - clip.start_sec))
-    t_shift = max(0.0, teaser_dur)
+    has_narrator_intro = narrator_intro_dur > 0.2
+    t_shift = max(0.0, narrator_intro_dur if has_narrator_intro else teaser_dur)
     total_dur = main_dur + t_shift
 
     header = f"""[Script Info]
@@ -142,8 +147,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             f"Dialogue: 1,0:00:00.00,{_fmt_ass_time(total_dur)},Watermark,,0,0,0,,{_escape_ass(watermark_text)}"
         )
 
-    # 1. 2-Tier Authority + Hook Card (stays cleanly through teaser + opening)
-    banner_end = min(t_shift + 3.8, total_dur)
+    # 1. 2-Tier Authority + Hook Card (stays cleanly through intro + opening)
+    banner_end = min(t_shift + (3.2 if has_narrator_intro else 3.8), total_dur)
     if clip.speaker_context:
         events.append(
             f"Dialogue: 2,0:00:00.00,{_fmt_ass_time(banner_end)},SpeakerTag,,0,0,0,,"
@@ -194,8 +199,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     f"Dialogue: 3,{_fmt_ass_time(w_start)},{_fmt_ass_time(w_end)},Caption,,0,0,0,,{pop}{line_text}"
                 )
 
-    # 3a. 2.5s Climax Teaser Karaoke Captions (0.0s .. t_shift)
-    if teaser_words and t_shift > 0.2:
+    # 3a. Narrator Intro OR Climax Teaser Karaoke Captions (strictly inside [0.0, speech_dur] leaving breath gap clear!)
+    if has_narrator_intro and narrator_words:
+        narr_speech_cap = min(t_shift, max(0.3, narrator_speech_dur if narrator_speech_dur > 0.2 else t_shift))
+        _emit_karaoke(narrator_words, 0.0, narr_speech_cap)
+    elif teaser_words and t_shift > 0.2:
         _emit_karaoke(teaser_words, 0.0, t_shift)
 
     # 3b. Main Clip Millisecond Word-Synced Karaoke Captions (t_shift .. total_dur)
@@ -253,6 +261,9 @@ def render_vertical_clip(
     teaser_words: list[WordToken] | None = None,
     teaser_offset_sec: float = 0.0,
     teaser_dur_sec: float = 0.0,
+    narrator_track: NarratorTrack | None = None,
+    preroll_sec: float = 0.0,
+    reframe_includes_intro: bool = False,
     reframe_plan: ReframePlan | None = None,
     clip_duration: float | None = None,
     source_is_presliced: bool = False,
@@ -260,14 +271,18 @@ def render_vertical_clip(
     video_trim_sec: float = 0.0,
     audio_trim_sec: float = 0.0,
 ) -> Path:
-    """Render v3.5 4K-supersampled 1080x1920 MP4 with 2.5s Climax Teaser, Face-Tracking & Normalized Music."""
+    """Render v4 4K-supersampled 1080x1920 MP4 with Moving Narrator Intro (Zero Overlap), Face-Tracking & Normalized Music."""
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
     ass_path = output_mp4.with_suffix(".ass")
 
     w, h = cfg.video_width, cfg.video_height
     main_dur = max(1.0, clip_duration if clip_duration is not None else (clip.end_sec - clip.start_sec))
-    has_teaser = bool(teaser_dur_sec >= 1.5 and teaser_offset_sec >= 4.0 and teaser_offset_sec + teaser_dur_sec <= main_dur)
-    t_dur = round(teaser_dur_sec, 2) if has_teaser else 0.0
+    has_narrator = bool(narrator_track is not None and narrator_track.audio_path.is_file() and narrator_track.total_intro_sec > 0.5)
+    intro_dur = round(narrator_track.total_intro_sec, 3) if (has_narrator and narrator_track is not None) else 0.0
+    has_teaser = (not has_narrator) and bool(
+        teaser_dur_sec >= 1.5 and teaser_offset_sec >= 4.0 and teaser_offset_sec + teaser_dur_sec <= main_dur
+    )
+    t_dur = intro_dur if has_narrator else (round(teaser_dur_sec, 2) if has_teaser else 0.0)
     total_dur = round(main_dur + t_dur, 2)
 
     logo_png = (cfg.assets_dir / "logo" / "monolith_mind_badge.png").resolve()
@@ -278,7 +293,10 @@ def render_vertical_clip(
         clip=clip,
         whisper_words=whisper_words,
         teaser_words=teaser_words if has_teaser else None,
-        teaser_dur=t_dur,
+        teaser_dur=round(teaser_dur_sec, 2) if has_teaser else 0.0,
+        narrator_words=list(narrator_track.words) if (has_narrator and narrator_track is not None) else None,
+        narrator_speech_dur=narrator_track.speech_duration_sec if (has_narrator and narrator_track is not None) else 0.0,
+        narrator_intro_dur=intro_dur,
         clip_duration=main_dur,
         watermark_text=cfg.watermark_text,
         width=w,
@@ -294,7 +312,7 @@ def render_vertical_clip(
     boom_wav = audio_dir / "sfx_boom.wav"
     has_boom = boom_wav.is_file()
     whoosh_wav = audio_dir / "sfx_whoosh.wav"
-    has_whoosh = whoosh_wav.is_file() and (bool(brolls) or has_teaser)
+    has_whoosh = whoosh_wav.is_file() and (bool(brolls) or has_teaser or has_narrator)
 
     # Build ffmpeg inputs cleanly
     cmd: list[str] = ["ffmpeg", "-y"]
@@ -307,6 +325,12 @@ def render_vertical_clip(
     if audio_source_path is not None and audio_source_path.is_file():
         cmd.extend(["-i", str(audio_source_path.resolve())])
         audio_inp_idx = next_idx
+        next_idx += 1
+
+    narrator_idx: int | None = None
+    if has_narrator and narrator_track is not None:
+        cmd.extend(["-i", str(narrator_track.audio_path.resolve())])
+        narrator_idx = next_idx
         next_idx += 1
 
     logo_idx: int | None = None
@@ -343,13 +367,40 @@ def render_vertical_clip(
         whoosh_idx = next_idx
         next_idx += 1
 
-    # --- VIDEO FILTER GRAPH (2.5s Climax Teaser Splice + 4K Supersampled Face-Centered Crop) ---
+    # --- VIDEO FILTER GRAPH (Moving Narrator Intro / Teaser + 4K Supersampled Face-Centered Crop) ---
     tight_h = int(round(h * 1.12))
-    med_x_expr = reframe_plan.build_crop_x_expr(w, time_shift=t_dur) if reframe_plan else f"(iw-{w})/2"
-    tight_x_expr = reframe_plan.build_crop_x_expr(w, time_shift=t_dur) if reframe_plan else f"(iw-{w})/2"
+    reframe_shift = 0.0 if (has_narrator and reframe_includes_intro) else t_dur
+    med_x_expr = reframe_plan.build_crop_x_expr(w, time_shift=reframe_shift) if reframe_plan else f"(iw-{w})/2"
+    tight_x_expr = reframe_plan.build_crop_x_expr(w, time_shift=reframe_shift) if reframe_plan else f"(iw-{w})/2"
 
     vf_parts: list[str] = []
-    if has_teaser:
+    if has_narrator:
+        if preroll_sec >= intro_dur - 0.05:
+            v_start = max(0.0, video_trim_sec - intro_dur)
+            vf_parts.extend(
+                [
+                    f"[0:v]setpts=PTS-STARTPTS,trim=start={v_start:.3f}:duration={total_dur:.3f},setpts=PTS-STARTPTS,fps=30,split=2[v_m_in][v_t_in]",
+                    f"[v_m_in]scale=-2:{h}:flags=lanczos,crop=w={w}:h={h}:x='{med_x_expr}':y=0,setsar=1[v_med]",
+                    f"[v_t_in]scale=-2:{tight_h}:flags=lanczos,crop=w={w}:h={h}:x='{tight_x_expr}':y=(ih-{h})*0.26,setsar=1[v_tight]",
+                    f"[v_med][v_tight]overlay=enable='lt(t,{intro_dur:.2f})+between(mod(max(0,t-{intro_dur:.2f}),9.0),4.5,9.0)'[v_dyn]",
+                    "[v_dyn]eq=contrast=1.06:brightness=-0.012:saturation=1.08,unsharp=5:5:0.55,vignette=PI/5.4[v_base]",
+                ]
+            )
+        else:
+            vf_parts.extend(
+                [
+                    "[0:v]setpts=PTS-STARTPTS,split=2[v_raw_i][v_raw_m]",
+                    f"[v_raw_i]trim=start={video_trim_sec:.3f}:duration={intro_dur:.3f},setpts=PTS-STARTPTS,fps=30,"
+                    f"scale=-2:{tight_h}:flags=lanczos,crop=w={w}:h={h}:x='(iw-{w})/2':y=(ih-{h})*0.24,setsar=1[v_intro]",
+                    f"[v_raw_m]trim=start={video_trim_sec:.3f}:duration={main_dur:.3f},setpts=PTS-STARTPTS,fps=30,split=2[v_m_in][v_t_in]",
+                    f"[v_m_in]scale=-2:{h}:flags=lanczos,crop=w={w}:h={h}:x='{med_x_expr}':y=0,setsar=1[v_med]",
+                    f"[v_t_in]scale=-2:{tight_h}:flags=lanczos,crop=w={w}:h={h}:x='{tight_x_expr}':y=(ih-{h})*0.26,setsar=1[v_tight]",
+                    "[v_med][v_tight]overlay=enable='between(mod(t,9.0),4.5,9.0)'[v_main]",
+                    "[v_intro][v_main]concat=n=2:v=1:a=0,setpts=PTS-STARTPTS[v_dyn]",
+                    "[v_dyn]eq=contrast=1.06:brightness=-0.012:saturation=1.08,unsharp=5:5:0.55,vignette=PI/5.4[v_base]",
+                ]
+            )
+    elif has_teaser:
         t_v_start = video_trim_sec + teaser_offset_sec
         vf_parts.extend(
             [
@@ -396,18 +447,30 @@ def render_vertical_clip(
         )
         cur_v = out_lbl
 
-    # Burn ASS Subtitles (2-Tier Authority Card + Teaser & Main Millisecond Karaoke + Rewatch CTA)
+    # Burn ASS Subtitles (2-Tier Authority Card + Narrator/Speaker Millisecond Karaoke + Rewatch CTA)
     vf_parts.append(f"[{cur_v}]ass={ass_path.name}[v_sub]")
     cur_v = "v_sub"
 
-    # Overlay Sleek AUGUST [Gold House] PNG Badge in Top-Right Safe Zone
+    # Overlay Sleek MONO [Gold Brain] PNG Badge in Top-Right Safe Zone
     if logo_idx is not None:
         vf_parts.append(f"[{cur_v}][{logo_idx}:v]overlay=x=W-w-48:y=130[v_out]")
         cur_v = "v_out"
 
     # --- AUDIO FILTER GRAPH (Voice -14 LUFS + Loudness-Normalized Viral Music w/ Sidechain Ducking + SFX) ---
     af_parts: list[str] = []
-    if has_teaser:
+    if has_narrator and narrator_idx is not None and narrator_track is not None:
+        # Mathematically zero voice overlap: narrator runs [0, speech_dur], silent breath gap [speech_dur, intro_dur], speaker unmutes at intro_dur!
+        af_parts.extend(
+            [
+                f"[{narrator_idx}:a]asetpts=PTS-STARTPTS,atrim=0:{narrator_track.speech_duration_sec:.3f},asetpts=PTS-STARTPTS,"
+                f"loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,aformat=channel_layouts=stereo,"
+                f"atrim=0:{narrator_track.speech_duration_sec:.3f},apad=whole_dur={intro_dur:.3f},atrim=0:{intro_dur:.3f}[a_narr]",
+                f"[{audio_inp_idx}:a]asetpts=PTS-STARTPTS,atrim=start={audio_trim_sec:.3f}:duration={main_dur:.3f},asetpts=PTS-STARTPTS,"
+                "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,aformat=channel_layouts=stereo[a_spk]",
+                "[a_narr][a_spk]concat=n=2:v=0:a=1,aresample=48000,aformat=channel_layouts=stereo,asplit=2[a_voice][a_sc]",
+            ]
+        )
+    elif has_teaser:
         t_a_start = audio_trim_sec + teaser_offset_sec
         af_parts.extend(
             [
@@ -446,7 +509,9 @@ def render_vertical_clip(
 
     if whoosh_idx is not None:
         whoosh_times_ms: list[int] = []
-        if has_teaser:
+        if has_narrator:
+            whoosh_times_ms.append(max(0, int((intro_dur - 0.14) * 1000)))
+        elif has_teaser:
             whoosh_times_ms.append(max(0, int((t_dur - 0.12) * 1000)))
         for cue, _inp in broll_inputs[:2]:
             whoosh_times_ms.append(max(0, int((cue.offset_sec + t_dur) * 1000)))
