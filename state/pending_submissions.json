@@ -1,5 +1,30 @@
 {
-  "pending": [],
+  "pending": [
+    {
+      "campaign_id": "onchain_capital",
+      "campaign_name": "Onchain Capital Podcast Clipping",
+      "cpm_usd": 3.0,
+      "submit_url": "https://contentrewards.com/c/campaigns/42dac4c2-b40e-4e6c-9116-3a7d2efa08fd",
+      "submit_window_minutes": 30,
+      "youtube_title": "The Hidden Cost of Traditional Global Payroll",
+      "scheduled_utc": "2026-12-11T13:00:00+00:00",
+      "source_video_id": "HQ5Z08rusqo",
+      "created_utc": "2026-12-11T03:07:10.106288+00:00",
+      "notified": false
+    },
+    {
+      "campaign_id": "onchain_capital",
+      "campaign_name": "Onchain Capital Podcast Clipping",
+      "cpm_usd": 3.0,
+      "submit_url": "https://contentrewards.com/c/campaigns/42dac4c2-b40e-4e6c-9116-3a7d2efa08fd",
+      "submit_window_minutes": 30,
+      "youtube_title": "Why Traditional Exchanges Are Legal Monopolies",
+      "scheduled_utc": "2026-12-11T17:00:00+00:00",
+      "source_video_id": "8BAIL-MFKN4",
+      "created_utc": "2026-12-11T03:17:31.429317+00:00",
+      "notified": false
+    }
+  ],
   "notified_video_ids": [
     "9syAsZ4_jis",
     "v85_Kv13Ro4",
