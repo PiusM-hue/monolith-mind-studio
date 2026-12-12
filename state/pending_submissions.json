@@ -47,7 +47,8 @@
       "scheduled_utc": "2026-12-12T17:00:00+00:00",
       "source_video_id": "FluzKeiUNPQ",
       "created_utc": "2026-12-12T03:11:11.595021+00:00",
-      "notified": false
+      "notified": true,
+      "published_video_id": "tw6xQ6EVtOA"
     }
   ],
   "notified_video_ids": [
@@ -62,6 +63,7 @@
     "Hg2YAk5hG44",
     "28WoE-Hka94",
     "wDnQxXT-ydU",
-    "LThksWP83z8"
+    "LThksWP83z8",
+    "tw6xQ6EVtOA"
   ]
 }
