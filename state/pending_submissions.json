@@ -34,7 +34,8 @@
       "scheduled_utc": "2026-12-12T13:00:00+00:00",
       "source_video_id": "Uh4fCbRxL80",
       "created_utc": "2026-12-12T03:07:06.414411+00:00",
-      "notified": false
+      "notified": true,
+      "published_video_id": "LThksWP83z8"
     },
     {
       "campaign_id": "onchain_capital",
@@ -60,6 +61,7 @@
     "S2DfQHHRldg",
     "Hg2YAk5hG44",
     "28WoE-Hka94",
-    "wDnQxXT-ydU"
+    "wDnQxXT-ydU",
+    "LThksWP83z8"
   ]
 }
