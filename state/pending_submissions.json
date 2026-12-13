@@ -49,6 +49,30 @@
       "created_utc": "2026-12-12T03:11:11.595021+00:00",
       "notified": true,
       "published_video_id": "tw6xQ6EVtOA"
+    },
+    {
+      "campaign_id": "onchain_capital",
+      "campaign_name": "Onchain Capital Podcast Clipping",
+      "cpm_usd": 3.0,
+      "submit_url": "https://contentrewards.com/c/campaigns/42dac4c2-b40e-4e6c-9116-3a7d2efa08fd",
+      "submit_window_minutes": 30,
+      "youtube_title": "The Quarter Trillion Dollar Trade Moving On-Chain",
+      "scheduled_utc": "2026-12-13T13:00:00+00:00",
+      "source_video_id": "PGEROMOfAVc",
+      "created_utc": "2026-12-13T03:24:37.292383+00:00",
+      "notified": false
+    },
+    {
+      "campaign_id": "onchain_capital",
+      "campaign_name": "Onchain Capital Podcast Clipping",
+      "cpm_usd": 3.0,
+      "submit_url": "https://contentrewards.com/c/campaigns/42dac4c2-b40e-4e6c-9116-3a7d2efa08fd",
+      "submit_window_minutes": 30,
+      "youtube_title": "Why Goldman Sachs Colleagues Called Him a Scammer",
+      "scheduled_utc": "2026-12-13T17:00:00+00:00",
+      "source_video_id": "F9jzWOVKu9E",
+      "created_utc": "2026-12-13T03:33:59.707376+00:00",
+      "notified": false
     }
   ],
   "notified_video_ids": [
