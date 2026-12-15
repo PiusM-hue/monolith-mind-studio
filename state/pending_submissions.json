@@ -86,6 +86,18 @@
       "source_video_id": "vZlYNpC0PmI",
       "created_utc": "2026-12-14T03:33:41.947074+00:00",
       "notified": false
+    },
+    {
+      "campaign_id": "onchain_capital",
+      "campaign_name": "Onchain Capital Podcast Clipping",
+      "cpm_usd": 3.0,
+      "submit_url": "https://contentrewards.com/c/campaigns/42dac4c2-b40e-4e6c-9116-3a7d2efa08fd",
+      "submit_window_minutes": 30,
+      "youtube_title": "How Tokenization Destroys Banking Fees",
+      "scheduled_utc": "2026-12-15T13:00:00+00:00",
+      "source_video_id": "9DX95Luw6U4",
+      "created_utc": "2026-12-15T03:28:29.487817+00:00",
+      "notified": false
     }
   ],
   "notified_video_ids": [
