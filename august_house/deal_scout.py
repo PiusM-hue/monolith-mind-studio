@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -27,9 +28,16 @@ def _fetch_html(url: str, timeout: int = 25) -> str:
         return resp.read().decode("utf-8", errors="replace")
 
 
-def _send_telegram(token: str, chat_id: str, text: str) -> None:
+def _send_telegram(token: str, chat_id: str, text: str, parse_mode: str = "HTML") -> None:
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = json.dumps({"chat_id": chat_id, "text": text, "disable_web_page_preview": True}).encode("utf-8")
+    payload_dict: dict[str, Any] = {
+        "chat_id": chat_id,
+        "text": text,
+        "disable_web_page_preview": True,
+    }
+    if parse_mode:
+        payload_dict["parse_mode"] = parse_mode
+    payload = json.dumps(payload_dict).encode("utf-8")
     req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         resp.read()
@@ -79,24 +87,27 @@ def _save_state(state: dict[str, Any]) -> None:
 def _extract_budget_from_campaign_page(url: str) -> tuple[float | None, float | None, str]:
     """Return (remaining_usd, total_usd, status_text) from a Content Rewards campaign page."""
     try:
-        html = _fetch_html(url)
+        page_html = _fetch_html(url)
     except Exception as err:
         return None, None, f"fetch error: {err}"
 
-    # Match patterns like "$709.79 of $1,000.00 budget left" or "$290 / $1,000"
-    m_left = re.search(r"\$([0-9,.]+[KMkm]?)\s+of\s+\$([0-9,.]+[KMkm]?)\s+(?:budget\s+)?left", html, re.IGNORECASE)
+    m_left = re.search(
+        r"\$([0-9,.]+[KMkm]?)\s+of\s+\$([0-9,.]+[KMkm]?)\s+(?:budget\s+)?left",
+        page_html,
+        re.IGNORECASE,
+    )
     if m_left:
         rem = _parse_money(m_left.group(1))
         tot = _parse_money(m_left.group(2))
-        status = "Accepting clips" if "accepting clips" in html.lower() else "Check page"
+        status = "Accepting clips" if "accepting clips" in page_html.lower() else "Check page"
         return rem, tot, status
 
-    m_spent = re.search(r"\$([0-9,.]+[KMkm]?)\s*/\s*\$([0-9,.]+[KMkm]?)", html)
+    m_spent = re.search(r"\$([0-9,.]+[KMkm]?)\s*/\s*\$([0-9,.]+[KMkm]?)", page_html)
     if m_spent:
         spent = _parse_money(m_spent.group(1))
         tot = _parse_money(m_spent.group(2))
         rem = max(0.0, tot - spent) if tot > 0 else 0.0
-        status = "Accepting clips" if "accepting clips" in html.lower() else "Check page"
+        status = "Accepting clips" if "accepting clips" in page_html.lower() else "Check page"
         return rem, tot, status
 
     return None, None, "Budget not parsed"
@@ -106,17 +117,16 @@ def _discover_new_deals() -> list[dict[str, Any]]:
     """Scrape active clipping campaign links & rough CPMs from Content Rewards Discover."""
     deals: list[dict[str, Any]] = []
     try:
-        html = _fetch_html(DISCOVER_URL)
+        page_html = _fetch_html(DISCOVER_URL)
     except Exception as err:
         print(f"[DEAL SCOUT WARN] Could not fetch {DISCOVER_URL}: {err}")
         return deals
 
-    # Extract campaign UUID links present in the discover HTML / RSC payload
     uuids = list(
         dict.fromkeys(
             re.findall(
                 r"/c/campaigns/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
-                html,
+                page_html,
                 re.IGNORECASE,
             )
         )
@@ -130,7 +140,6 @@ def _discover_new_deals() -> list[dict[str, Any]]:
         except Exception:
             continue
 
-        # Must support YouTube
         if "youtube" not in page.lower():
             continue
 
@@ -180,7 +189,7 @@ def main() -> None:
     budget_lines: list[str] = []
     for camp in campaigns:
         label = "ACTIVE" if camp.get("enabled") else "STANDBY"
-        name = str(camp.get("name") or camp.get("id"))
+        name = html.escape(str(camp.get("name") or camp.get("id")))
         submit_url = str(camp.get("submit_url") or "").strip()
         if not submit_url:
             continue
@@ -188,9 +197,11 @@ def main() -> None:
         if rem is not None and tot and tot > 0:
             pct = (rem / tot) * 100.0
             warn = " ⚠️ LOW" if pct < LOW_BUDGET_PCT else ""
-            budget_lines.append(f"• [{label}] {name}: ${rem:,.2f} / ${tot:,.2f} left ({pct:.1f}%){warn} — {status}")
+            budget_lines.append(
+                f"• [{label}] {name}: ${rem:,.2f} / ${tot:,.2f} left ({pct:.1f}%){warn} — {html.escape(status)}"
+            )
         else:
-            budget_lines.append(f"• [{label}] {name}: {status}")
+            budget_lines.append(f"• [{label}] {name}: {html.escape(status)}")
 
     # 2. Discover new high-CPM YouTube clipping campaigns
     discovered = _discover_new_deals()
@@ -241,31 +252,40 @@ def main() -> None:
     state["seen_urls"] = list(seen_urls)
     _save_state(state)
 
-    # 3. Build & send daily Telegram digest
-    lines = [
-        "[Monolith Mind] Daily Deal Scout Report",
+    # 3. Send daily summary message first
+    summary_lines = [
+        "<b>[Monolith Mind] Daily Deal Scout Report</b>",
         "",
-        "1. CONFIGURED CAMPAIGN BUDGETS:",
+        "<b>CONFIGURED CAMPAIGN BUDGETS:</b>",
     ]
-    lines.extend(budget_lines if budget_lines else ["• No configured campaigns found."])
-
-    lines.append("")
-    lines.append(f"2. NEW YOUTUBE DEALS (>= ${MIN_CPM_USD:.2f}/1K):")
+    summary_lines.extend(budget_lines if budget_lines else ["• No configured campaigns found."])
+    summary_lines.append("")
     if new_deals:
-        for d in new_deals[:8]:
-            rem_txt = f"${d['remaining_usd']:,.0f} / ${d['total_usd']:,.0f}" if d.get("remaining_usd") is not None and d.get("total_usd") else "Check page"
-            lines.append(
-                f"• {d['name']}\n"
-                f"  YouTube: ${d['cpm_usd']:.2f}/1K | Left: {rem_txt}\n"
-                f"  {d['url']}\n"
-                f"  After joining, reply: /enable {d['id']}"
-            )
+        summary_lines.append(
+            f"<b>{len(new_deals)} new YouTube deal(s) (&gt;= ${MIN_CPM_USD:.2f}/1K)</b> sent below — tap any command box to copy."
+        )
     else:
-        lines.append("• No brand-new deals above your CPM threshold today.")
+        summary_lines.append(f"No brand-new deals above ${MIN_CPM_USD:.2f}/1K today.")
 
-    report = "\n".join(lines)
-    print(report)
-    _send_telegram(token, chat_id, report)
+    summary_msg = "\n".join(summary_lines)
+    print(summary_msg)
+    _send_telegram(token, chat_id, summary_msg, parse_mode="HTML")
+
+    # 4. Send each new deal as its own message with a tap-to-copy <code> command
+    for d in new_deals[:8]:
+        rem_txt = (
+            f"${d['remaining_usd']:,.0f} / ${d['total_usd']:,.0f}"
+            if d.get("remaining_usd") is not None and d.get("total_usd")
+            else "Check page"
+        )
+        deal_msg = (
+            f"<b>{html.escape(d['name'])}</b>\n"
+            f"YouTube: ${d['cpm_usd']:.2f}/1K | Left: {rem_txt}\n"
+            f"{html.escape(d['url'])}\n\n"
+            f"Tap to copy after joining:\n"
+            f"<code>/enable {html.escape(d['id'])}</code>"
+        )
+        _send_telegram(token, chat_id, deal_msg, parse_mode="HTML")
 
 
 if __name__ == "__main__":
