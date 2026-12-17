@@ -29,6 +29,7 @@ AUDIT EVERY ONE OF THESE 6 NON-NEGOTIABLE GATES (failing ANY gate caps score <= 
 3. COMPLETE 3-ACT STORY ARC (`story_arc_complete`): Beginning (setup/hook) -> Middle (tight high-signal escalation/explanation) -> End (clear payoff resolving the opening setup).
 4. MIC-DROP ENDING (`ending_complete`): Complete grammatical sentence with real punch (NEVER cut mid-sentence, NEVER 1-2 word backchannel fillers like "Yeah.", NEVER an unanswered interviewer question).
 5. LUXURY VISUAL FRAMING (`framing_ok`): Speaker faces cleanly centered on moving video (NO static freeze, NO half-cut heads, NO ugly cropped horizontal slides/whiteboards dominating the frame), sharp image, crisp readable captions + Mono badge.
+   - INSTANT FAIL (`framing_ok: false`): If ANY keyframe shows an empty center wall/backdrop, a split-screen seam slicing straight down the middle, only hands/shoulders with the speaker's face cut off or missing, or a blank chair.
 6. GENUINE REWATCH MAGNETISM (`would_rewatch`): Would you bet money cold scrollers watch to 100% and replay it?
 
 STRICT SCORING RUBRIC (8/10 IS NOT GOOD ENOUGH — ONLY 9 OR 10 PASSES):
