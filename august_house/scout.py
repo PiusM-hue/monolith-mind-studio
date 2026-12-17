@@ -274,6 +274,7 @@ def discover_campaign_and_growth_videos(
 ) -> tuple[list[SourceVideo], dict[str, CampaignSpec]]:
     """Fill paid Content Rewards campaign slots first, then fill remaining slots with viral growth videos."""
     _yt_id, enabled_campaigns = load_campaigns_config(campaigns_path)
+    enabled_campaigns.sort(key=lambda c: c.cpm_usd, reverse=True)
     campaign_map: dict[str, CampaignSpec] = {c.id: c for c in enabled_campaigns}
     selected: list[SourceVideo] = []
     seen_ids: set[str] = set()
@@ -319,6 +320,7 @@ def discover_slot_video_pools(
 
     if campaigns_path is not None and campaigns_path.is_file():
         _yt_id, enabled_campaigns = load_campaigns_config(campaigns_path)
+        enabled_campaigns.sort(key=lambda c: c.cpm_usd, reverse=True)
         campaign_map = {c.id: c for c in enabled_campaigns}
         for camp in enabled_campaigns:
             if len(pools) >= total_count:
