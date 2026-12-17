@@ -391,7 +391,7 @@ def render_vertical_clip(
                 [
                     "[0:v]setpts=PTS-STARTPTS,split=2[v_raw_i][v_raw_m]",
                     f"[v_raw_i]trim=start={video_trim_sec:.3f}:duration={intro_dur:.3f},setpts=PTS-STARTPTS,fps=30,"
-                    f"scale=-2:{tight_h}:flags=lanczos,crop=w={w}:h={h}:x='(iw-{w})/2':y=(ih-{h})*0.24,setsar=1[v_intro]",
+                    f"scale=-2:{tight_h}:flags=lanczos,crop=w={w}:h={h}:x='{med_x_expr}':y=(ih-{h})*0.24,setsar=1[v_intro]",
                     f"[v_raw_m]trim=start={video_trim_sec:.3f}:duration={main_dur:.3f},setpts=PTS-STARTPTS,fps=30,split=2[v_m_in][v_t_in]",
                     f"[v_m_in]scale=-2:{h}:flags=lanczos,crop=w={w}:h={h}:x='{med_x_expr}':y=0,setsar=1[v_med]",
                     f"[v_t_in]scale=-2:{tight_h}:flags=lanczos,crop=w={w}:h={h}:x='{tight_x_expr}':y=(ih-{h})*0.26,setsar=1[v_tight]",
@@ -406,7 +406,7 @@ def render_vertical_clip(
             [
                 "[0:v]setpts=PTS-STARTPTS,split=2[v_raw_t][v_raw_m]",
                 f"[v_raw_t]trim=start={t_v_start:.3f}:duration={t_dur:.3f},setpts=PTS-STARTPTS,fps=30,"
-                f"scale=-2:{tight_h}:flags=lanczos,crop=w={w}:h={h}:x='(iw-{w})/2':y=(ih-{h})*0.24,setsar=1[v_tease]",
+                f"scale=-2:{tight_h}:flags=lanczos,crop=w={w}:h={h}:x='{med_x_expr}':y=(ih-{h})*0.24,setsar=1[v_tease]",
                 f"[v_raw_m]trim=start={video_trim_sec:.3f}:duration={main_dur:.3f},setpts=PTS-STARTPTS,fps=30,split=2[v_m_in][v_t_in]",
                 f"[v_m_in]scale=-2:{h}:flags=lanczos,crop=w={w}:h={h}:x='{med_x_expr}':y=0,setsar=1[v_med]",
                 f"[v_t_in]scale=-2:{tight_h}:flags=lanczos,"
