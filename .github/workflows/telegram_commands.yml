@@ -1,8 +1,6 @@
 name: Monolith Mind Telegram Campaign Toggle
 
 on:
-  schedule:
-    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 concurrency:
