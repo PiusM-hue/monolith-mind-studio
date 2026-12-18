@@ -319,6 +319,44 @@
       "submit_window_minutes": 30,
       "burn_watermark": true,
       "notes": "Auto-discovered on 2026-12-17. Add source_channel & rules after joining, then send /enable nm_trade_company_bv_clipping_campaig."
+    },
+    {
+      "id": "eclipse_clipping_campaign_3_50_1k_vi",
+      "name": "Eclipse Clipping Campaign: $3.50/1K Views Before Fees",
+      "enabled": false,
+      "daily_slots": 1,
+      "cpm_usd": 3.5,
+      "pillar": "wealth_mindset",
+      "source_channel": "",
+      "min_duration_seconds": 180,
+      "max_duration_seconds": 14400,
+      "lookback_videos": 20,
+      "title_must_include": [],
+      "mandatory_description_footer": "",
+      "required_hashtags": [],
+      "submit_url": "https://contentrewards.com/c/campaigns/97fc912b-9c74-4b32-91cf-6e944f87f878",
+      "submit_window_minutes": 30,
+      "burn_watermark": true,
+      "notes": "Auto-discovered on 2026-12-18. Add source_channel & rules after joining, then send /enable eclipse_clipping_campaign_3_50_1k_vi."
+    },
+    {
+      "id": "kim_constable_fan_page_clipping",
+      "name": "Kim Constable \u00b7 FAN PAGE CLIPPING",
+      "enabled": false,
+      "daily_slots": 1,
+      "cpm_usd": 2.0,
+      "pillar": "wealth_mindset",
+      "source_channel": "",
+      "min_duration_seconds": 180,
+      "max_duration_seconds": 14400,
+      "lookback_videos": 20,
+      "title_must_include": [],
+      "mandatory_description_footer": "",
+      "required_hashtags": [],
+      "submit_url": "https://contentrewards.com/c/campaigns/44ebdcd6-04d3-4f66-8026-5b31b390fd6b",
+      "submit_window_minutes": 30,
+      "burn_watermark": true,
+      "notes": "Auto-discovered on 2026-12-18. Add source_channel & rules after joining, then send /enable kim_constable_fan_page_clipping."
     }
   ]
 }
