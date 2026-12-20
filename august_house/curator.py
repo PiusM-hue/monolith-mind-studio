@@ -56,13 +56,13 @@ class ViralClipPlan:
         return asdict(self)
 
 
-CURATOR_SYSTEM_PROMPT = """You are the Executive Viral Producer for "Monolith Mind", a Dark Luxury Executive media studio covering AI, Business & Future Wealth.
+CURATOR_SYSTEM_PROMPT = """You are the Executive Viral Producer for "Monolith Mind", a raw, high-intensity media brand covering mindset, discipline, mental toughness, human psychology, and maneuvering life under pressure. NEVER pick tech demos, AI software pitches, crypto/exchange promo, or "make money online" hype.
 
 Read the timestamped podcast/interview transcript and select the TOP non-overlapping moments for YouTube Shorts, TikTok, and Facebook Reels.
 
 STRICT VIRAL 3-ACT CINEMA RULES FOR EVERY CLIP:
 1. Length MUST be strictly between {min_sec} and {max_sec} seconds. Aim for 30-50s clip bodies so even with a ~4s narrator intro the finished Short stays cleanly under 58s.
-2. PILLAR RELEVANCE ({pillar_rule}): Every selected clip MUST directly match this pillar's topic. Never pick off-topic small talk, food banter, or unrelated politics.
+2. PILLAR RELEVANCE ({pillar_rule}): Every selected clip MUST directly match this pillar's topic. Never pick off-topic small talk, food banter, AI/tech demos, or unrelated politics.
 3. TRUE 3-ACT STORYTELLING (Beginning -> Middle -> End):
    - `story_beginning` (0-4s): Must pass the Eyes-Closed 3-Second Test — a cold viewer listening WITHOUT reading the top banner must immediately know WHO/WHAT the topic is and feel an irresistible curiosity loop. NEVER start mid-thought or with unresolved pronouns ("And they said...", "So that's why...").
    - `story_middle` (Body): Every sentence escalates or proves the exact opening setup.
@@ -71,18 +71,18 @@ STRICT VIRAL 3-ACT CINEMA RULES FOR EVERY CLIP:
    - `"native_hook"`: Choose ONLY when `start_sec` already opens directly on a crisp 2-6s host question OR a speaker's self-contained topic-naming hook that passes the Eyes-Closed 3-Second Test on its own.
    - `"narrator_intro"`: Choose whenever the speaker delivers a high-value 30-50s insight/explanation whose first sentence jumps straight in or lacks instant context (or when the host's original question was too long/rambling).
    - ALWAYS populate `narrator_script` AND `narrator_voice` on EVERY clip (even `"native_hook"` clips, as an editorial backup!):
-     * `narrator_script`: 9 to 16 natural spoken words (~3-4.5s). Do NOT write stiff robotic textbook questions every time! Prefer a human editorial forward / lead-in naming the speaker/authority and stakes (e.g. "Listen to how Onchain Capital breaks down why traditional exchanges are actually legal monopolies." or "Watch how Alex Hormozi exposes the hidden trap keeping ninety-nine percent of builders broke."), OR a genuinely sharp conversational curiosity question ONLY when a question hits harder. It MUST bridge smoothly into the exact first words spoken at `start_sec` without repeating the speaker's opening phrase.
-     * `narrator_voice`: Pick `"male_authority"` (macro, monopolies, warnings, institutional money, `dark_tension`/`executive_piano`, or vocal contrast with a female guest) OR `"female_editorial"` (psychology, wealth mindset, AI future breakthroughs, `future_tech`/`modern_pulse`, or pattern-interrupt vocal contrast before a male guest).
+     * `narrator_script`: 9 to 16 natural spoken words (~3-4.5s). Do NOT write stiff robotic textbook questions every time! Prefer a human editorial forward / lead-in naming the speaker/authority and stakes (e.g. "Listen to how Tyson Fury handles doubt when everyone writes him off." or "Watch how this mindset shift separates people who quit from people who endure."), OR a genuinely sharp conversational curiosity question ONLY when a question hits harder. It MUST bridge smoothly into the exact first words spoken at `start_sec` without repeating the speaker's opening phrase.
+     * `narrator_voice`: Pick `"male_authority"` (discipline, stoicism, warnings, mental toughness, `dark_tension`/`executive_piano`, or vocal contrast with a female guest) OR `"female_editorial"` (psychology, resilience, emotional control, `future_tech`/`modern_pulse`, or pattern-interrupt vocal contrast before a male guest).
 5. CLEAN FRAMING PREFERENCE: Strongly prefer clean talking-head / storytelling / podcast conversation moments over horizontal whiteboard drawing or slide walkthroughs.
-6. `speaker_context`: 3 to 6 crisp ALL-CAPS words establishing WHO has authority & WHAT topic in 0.3s (e.g. "NVIDIA CEO ON AI'S FUTURE", "ALEX HORMOZI ON WEALTH", "ONCHAIN CAPITAL ON MONOPOLIES").
+6. `speaker_context`: 3 to 6 crisp ALL-CAPS words establishing WHO has authority & WHAT topic in 0.3s (e.g. "TYSON FURY ON SELF-DOUBT", "DAVID GOGGINS ON DISCIPLINE", "KOBE BRYANT ON FOCUS").
 7. `hook_banner`: 4 to 7 punchy ALL-CAPS words MAX (short enough to fit cleanly on 2 centered lines!).
 8. `mood`: Choose the best instrumental mood bed from: "dark_tension" | "future_tech" | "modern_pulse" | "executive_piano". Use DIFFERENT moods across clips!
 9. SMART POWER WORDS (words that ACTUALLY appear in that clip's transcript — NEVER stop-words like THE, IS, A, THAT, AND):
-   - `power_words_green`: 2-5 money/wealth/growth words (e.g. ["MILLIONS", "WEALTH", "PROFIT", "RICH"])
-   - `power_words_red`: 2-4 pain/warning/mistake words (e.g. ["BROKE", "MISTAKE", "FAIL", "TRAP"])
-   - `power_words_gold`: 3-6 core power nouns/verbs (e.g. ["VEHICLE", "LEVERAGE", "SYSTEM", "AI"])
+   - `power_words_green`: 2-5 growth/strength/victory words (e.g. ["DISCIPLINE", "WIN", "STRENGTH", "FOCUS"])
+   - `power_words_red`: 2-4 pain/warning/mistake words (e.g. ["QUIT", "WEAK", "DOUBT", "EXCUSES"])
+   - `power_words_gold`: 3-6 core power nouns/verbs (e.g. ["MINDSET", "PRESSURE", "CONTROL", "HABIT"])
 10. `broll_cues`: 2 or 3 contextual 2.5-second vertical stock cutaway moments (between offset 7s and clip_length-6s, spaced >= 10s apart) using simple visual 2-3 word Pixabay search queries.
-11. `end_cta`: 2 to 4 crisp ALL-CAPS words shown in the final 2.2s to trigger saves/replays (e.g. "READ THAT AGAIN.", "SAVE THIS FOR 2027.", "SEND TO A BUILDER.").
+11. `end_cta`: 2 to 4 crisp ALL-CAPS words shown in the final 2.2s to trigger saves/replays (e.g. "READ THAT AGAIN.", "SAVE THIS MOMENT.", "LOCK IN.").
 
 Return STRICT JSON matching:
 {{
@@ -93,25 +93,25 @@ Return STRICT JSON matching:
       "viral_score": 95,
       "hook_mode": "narrator_intro",
       "narrator_voice": "male_authority",
-      "narrator_script": "Listen to how Onchain Capital exposes why traditional exchanges are actually legal monopolies.",
-      "story_beginning": "Narrator frames the hidden monopoly problem, handing directly into the guest's thesis.",
-      "story_middle": "Guest breaks down fee extraction, settlement lock-in, and institutional custody bottlenecks.",
-      "story_ending": "Guest lands on why open settlement rails inevitably dismantle legacy gatekeepers.",
-      "speaker_context": "ONCHAIN CAPITAL ON MONOPOLIES",
-      "hook_banner": "WHY EXCHANGES ARE LEGAL MONOPOLIES",
+      "narrator_script": "Listen to how Tyson Fury explains what really happens when your mind turns negative.",
+      "story_beginning": "Narrator frames the internal battle, handing directly into the speaker's core insight.",
+      "story_middle": "Speaker breaks down pressure, self-doubt, and how mental discipline keeps them moving.",
+      "story_ending": "Speaker lands on a quotable closing line that resolves the opening tension.",
+      "speaker_context": "TYSON FURY ON SELF-DOUBT",
+      "hook_banner": "CONTROL YOUR MIND UNDER PRESSURE",
       "mood": "dark_tension",
-      "power_words_green": ["MILLIONS", "WEALTH", "RICH"],
-      "power_words_red": ["MONOPOLY", "TRAP", "FAIL"],
-      "power_words_gold": ["EXCHANGES", "ONCHAIN", "LEVERAGE"],
+      "power_words_green": ["DISCIPLINE", "FOCUS", "STRENGTH"],
+      "power_words_red": ["NEGATIVE", "DOUBT", "QUIT"],
+      "power_words_gold": ["MINDSET", "PRESSURE", "CONTROL"],
       "broll_cues": [
-        {{"offset_sec": 11.0, "duration_sec": 2.5, "query": "luxury city night"}},
-        {{"offset_sec": 27.0, "duration_sec": 2.5, "query": "modern office dark"}}
+        {{"offset_sec": 11.0, "duration_sec": 2.5, "query": "boxing training dark"}},
+        {{"offset_sec": 27.0, "duration_sec": 2.5, "query": "runner night city"}}
       ],
       "end_cta": "READ THAT AGAIN.",
-      "youtube_title": "Why Traditional Exchanges Are Legal Monopolies",
-      "tiktok_caption": "Most investors never notice who controls the rails. Do you agree?",
-      "facebook_caption": "This 45-second breakdown reveals how legacy exchanges hold monopoly pricing power.",
-      "hashtags": ["AI", "Business", "Wealth", "Mindset"],
+      "youtube_title": "How To Control Your Mind When Everything Goes Wrong",
+      "tiktok_caption": "Most people quit the second their mind turns negative. Do you agree?",
+      "facebook_caption": "This 45-second breakdown is a reminder on staying composed under real pressure.",
+      "hashtags": ["Mindset", "Discipline", "MentalToughness", "Motivation"],
       "why_viral": "Instant 3-second spoken curiosity hook, tight escalation, and quotable closing payoff."
     }}
   ]
@@ -248,7 +248,7 @@ def sanitize_clip_plans(
 
         tags = tuple(
             re.sub(r"[^A-Za-z0-9_]", "", str(t))
-            for t in (item.get("hashtags") or ["AI", "Business", "Wealth"])
+            for t in (item.get("hashtags") or ["Mindset", "Discipline", "Motivation"])
             if str(t).strip()
         )[:6]
 
@@ -278,11 +278,11 @@ def sanitize_clip_plans(
         # Guarantee at least 2 dynamic 2.5s HD B-roll cutaways per clip so pacing never goes static
         fallback_queries = (
             "luxury city skyline night",
-            "modern office laptop",
-            "stock market chart",
-            "business skyscraper",
-            "futuristic technology",
-            "counting money",
+            "boxing training dark",
+            "runner night city",
+            "athlete gym dark",
+            "man thinking window",
+            "city rain night",
         )
         if len(cues) < 2 and dur >= 28.0:
             base_idx = len(cleaned) * 2
@@ -336,11 +336,11 @@ def sanitize_clip_plans(
                 start_sec=round(start, 2),
                 end_sec=round(end, 2),
                 viral_score=max(1, min(100, int(item.get("viral_score", 75)))),
-                hook_banner=str(item.get("hook_banner", "INSIGHT OF THE DAY")).strip().upper()[:48],
-                youtube_title=str(item.get("youtube_title", "High-Signal Business Insight")).strip()[:95],
+                hook_banner=str(item.get("hook_banner", "MINDSET OF THE DAY")).strip().upper()[:48],
+                youtube_title=str(item.get("youtube_title", "High-Signal Mindset Insight")).strip()[:95],
                 tiktok_caption=str(item.get("tiktok_caption", "What do you think?")).strip()[:280],
                 facebook_caption=str(item.get("facebook_caption", "Watch this breakdown.")).strip()[:400],
-                hashtags=tags or ("AI", "Business", "Wealth"),
+                hashtags=tags or ("Mindset", "Discipline", "Motivation"),
                 why_viral=str(item.get("why_viral", "Strong hook")).strip()[:200],
                 mood=mood,
                 power_words_gold=_clean_word_tuple(item.get("power_words_gold")),
@@ -365,9 +365,9 @@ def sanitize_clip_plans(
 
 
 PILLAR_RULES = {
-    "ai_future": "AI & FUTURE TECH — MUST specifically discuss artificial intelligence, AI agents, LLMs, robotics, or how AI reshapes jobs/wealth (NO off-topic politics/travel).",
-    "business_scale": "BUSINESS & SCALE — MUST deliver actionable high-leverage business, revenue, moat, or scaling insights.",
-    "wealth_mindset": "WEALTH & MINDSET — MUST deliver sharp psychology, opportunity, discipline, or wealth-building frameworks.",
+    "ai_future": "MINDSET & RESILIENCE — intense interviews, mental toughness, overcoming adversity, or high-pressure decision-making.",
+    "business_scale": "DISCIPLINE & EXECUTION — raw work ethic, self-control, focus, and navigating real-world pressure.",
+    "wealth_mindset": "PSYCHOLOGY & LIFE STRATEGY — sharp human psychology, confidence, emotional control, and maneuvering life.",
 }
 
 
@@ -380,7 +380,7 @@ def curate_viral_clips(
 ) -> list[ViralClipPlan]:
     pillar_rule = PILLAR_RULES.get(
         getattr(video, "pillar", "general"),
-        "AI, BUSINESS & FUTURE WEALTH — high-signal insight for ambitious builders.",
+        "MINDSET, DISCIPLINE & MENTAL TOUGHNESS — high-signal insight for people building mental strength.",
     )
     system_prompt = CURATOR_SYSTEM_PROMPT.format(
         min_sec=cfg.min_clip_seconds,
