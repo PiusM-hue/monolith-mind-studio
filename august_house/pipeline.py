@@ -480,7 +480,6 @@ def run_daily_batch(
 ) -> dict[str, Any]:
     cfg = StudioConfig.load()
     state = StudioState(cfg.state_path)
-    campaigns_path = Path("config/campaigns.json")
     pending_store = PendingSubmissionsStore(Path("state/pending_submissions.json"))
     campaign_map: dict[str, CampaignSpec] = {}
 
@@ -503,7 +502,7 @@ def run_daily_batch(
     else:
         slot_pools, campaign_map = discover_slot_video_pools(
             cfg.sources_config_path,
-            campaigns_path if campaigns_path.is_file() else None,
+            None,
             state,
             total_count=cfg.clips_per_day,
             backups_per_slot=2,
@@ -574,7 +573,7 @@ def run_daily_batch(
         if cookies_expired:
             alert = (
                 f"[{cfg.studio_name}] ACTION NEEDED: YouTube Cookies Expired!\n\n"
-                "YouTube rotated your session cookies, so today's 3 clips could not download.\n\n"
+                "YouTube rotated your session cookies, so today's clips could not download.\n\n"
                 "Quick 60-second fix:\n"
                 "1. Open Chrome Incognito -> sign into youtube.com (spare account)\n"
                 "2. Click Get cookies.txt LOCALLY -> Copy -> close Incognito (don't Sign Out)\n"
@@ -642,7 +641,7 @@ def main() -> None:
     if args.send_file:
         cfg = StudioConfig.load()
         target = Path(args.send_file)
-        cap = f"[{cfg.studio_name} v4 | BUSINESS_SCALE] Clip #2 (2560x1440 Sync-Locked)\nAlex Hormozi — Why Hard Hurdles Make You Rich\n#Business #Wealth #Scale #Mindset"
+        cap = f"[{cfg.studio_name} v4 | MINDSET] Clip ({target.name})\n#Mindset #Discipline #MonolithMind"
         send_telegram_video(cfg, target, cap)
         print(f"[TELEGRAM] Sent {target.name} ({target.stat().st_size / (1024 * 1024):.1f} MB)")
         return
