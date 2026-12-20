@@ -52,8 +52,8 @@ class StudioConfig:
         load_dotenv(env_path)
         return cls(
             studio_name=os.environ.get("STUDIO_NAME", "Monolith Mind").strip(),
-            niche=os.environ.get("NICHE", "AI, Business & Future Wealth").strip(),
-            clips_per_day=int(os.environ.get("CLIPS_PER_DAY", "3")),
+            niche=os.environ.get("NICHE", "Mindset, Discipline & Mental Toughness").strip(),
+            clips_per_day=int(os.environ.get("CLIPS_PER_DAY", "2")),
             min_clip_seconds=int(os.environ.get("MIN_CLIP_SECONDS", "30")),
             max_clip_seconds=int(os.environ.get("MAX_CLIP_SECONDS", "58")),
             gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
@@ -73,7 +73,7 @@ class StudioConfig:
                 c.strip() for c in os.environ.get("BUFFER_CHANNEL_IDS", "").split(",") if c.strip()
             ),
             post_slots_utc=tuple(
-                s.strip() for s in os.environ.get("POST_SLOTS_UTC", "13:00,17:00,21:00").split(",") if s.strip()
+                s.strip() for s in os.environ.get("POST_SLOTS_UTC", "05:00,13:00").split(",") if s.strip()
             ),
             telegram_bot_token=os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.environ.get("TELEGRAM_CHAT_ID", "").strip(),
