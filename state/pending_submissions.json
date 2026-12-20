@@ -123,6 +123,18 @@
       "source_video_id": "L1miwHfNiGQ",
       "created_utc": "2026-12-19T03:29:22.102204+00:00",
       "notified": false
+    },
+    {
+      "campaign_id": "onchain_capital",
+      "campaign_name": "Onchain Capital Podcast Clipping",
+      "cpm_usd": 3.0,
+      "submit_url": "https://contentrewards.com/c/campaigns/42dac4c2-b40e-4e6c-9116-3a7d2efa08fd",
+      "submit_window_minutes": 30,
+      "youtube_title": "Why Bridges Are The Biggest Crypto Trap",
+      "scheduled_utc": "2026-12-20T17:00:00+00:00",
+      "source_video_id": "WcmHy_RuXVQ",
+      "created_utc": "2026-12-20T03:39:02.069161+00:00",
+      "notified": false
     }
   ],
   "notified_video_ids": [
