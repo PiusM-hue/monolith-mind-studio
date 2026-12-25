@@ -388,32 +388,52 @@ def fetch_video_metadata_and_transcript(
     pillar: str = "general",
 ) -> tuple[SourceVideo, list[TranscriptSegment], list[WordToken]]:
     """Fetch video metadata + English timestamped subtitles + exact millisecond json3 word tokens."""
+    import time
     import yt_dlp  # type: ignore
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         out_tmpl = str(Path(tmp_dir) / "%(id)s.%(ext)s")
-        # Fetch json3 (millisecond word-level!) with vtt fallback
-        ydl_opts: dict[str, Any] = {
-            "quiet": True,
-            "no_warnings": True,
-            "skip_download": True,
-            "ignore_no_formats_error": True,
-            "writesubtitles": True,
-            "writeautomaticsub": True,
-            "subtitleslangs": ["en", "en-US", "en-GB", "en-orig"],
-            "subtitlesformat": "json3/vtt",
-            "outtmpl": out_tmpl,
-        }
-        if shutil.which("node"):
-            ydl_opts["js_runtimes"] = {"node": {}}
-            ydl_opts["remote_components"] = ["ejs:github"]
-        cookies = _cookies_file()
-        if cookies:
-            ydl_opts["cookiefile"] = cookies
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            if not info:
-                raise RuntimeError(f"Could not extract metadata for {url}")
+        # Request a single English track first (with sleep_interval_subtitles) to avoid YouTube HTTP 429 bursts
+        lang_attempts = (["en"], ["en-orig", "en-US", "en-GB"])
+        info: dict[str, Any] | None = None
+        last_err: Exception | None = None
+        for langs in lang_attempts:
+            ydl_opts: dict[str, Any] = {
+                "quiet": True,
+                "no_warnings": True,
+                "skip_download": True,
+                "ignore_no_formats_error": True,
+                "writesubtitles": True,
+                "writeautomaticsub": True,
+                "subtitleslangs": langs,
+                "subtitlesformat": "json3/vtt",
+                "sleep_interval_subtitles": 2,
+                "outtmpl": out_tmpl,
+            }
+            if shutil.which("node"):
+                ydl_opts["js_runtimes"] = {"node": {}}
+                ydl_opts["remote_components"] = ["ejs:github"]
+            cookies = _cookies_file()
+            if cookies:
+                ydl_opts["cookiefile"] = cookies
+            for retry in range(2):
+                try:
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        info = ydl.extract_info(url, download=True)
+                    last_err = None
+                    break
+                except Exception as err:
+                    last_err = err
+                    if "429" in str(err) and retry == 0:
+                        time.sleep(5.0)
+                        continue
+                    break
+            if list(Path(tmp_dir).glob("*.json3")) or list(Path(tmp_dir).glob("*.vtt")):
+                break
+        if info is None:
+            if last_err is not None:
+                raise last_err
+            raise RuntimeError(f"Could not extract metadata for {url}")
 
         vid = str(info["id"])
         meta = SourceVideo(

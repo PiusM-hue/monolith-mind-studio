@@ -70,6 +70,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           YOUTUBE_COOKIES_TXT: ${{ secrets.YOUTUBE_COOKIES_TXT }}
         run: |
+          trap 'rm -f /tmp/yt_cookies.txt' EXIT
           if [ -n "$YOUTUBE_COOKIES_TXT" ]; then
             printf '%s\n' "$YOUTUBE_COOKIES_TXT" > /tmp/yt_cookies.txt
             export YOUTUBE_COOKIES_PATH=/tmp/yt_cookies.txt
@@ -79,7 +80,6 @@ jobs:
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           if [ "${{ github.event.inputs.send_telegram_videos }}" = "true" ]; then ARGS="$ARGS --send-telegram-videos"; fi
           python -u -m august_house.pipeline $ARGS
-          rm -f /tmp/yt_cookies.txt
 
       - name: Upload Rendered Clips as Artifacts (7-day backup)
         if: always()
@@ -90,6 +90,7 @@ jobs:
           retention-days: 7
 
       - name: Save Processed Video State (Prevent Duplicate Clipping)
+        if: always()
         run: |
           git config user.name "Monolith Mind Bot"
           git config user.email "madandipiusb@gmail.com"

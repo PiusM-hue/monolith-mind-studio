@@ -286,6 +286,273 @@ AI agents will replace boring workflows fast.
         self.assertFalse(res_fail.passed)
         self.assertLessEqual(res_fail.score, 7)
 
+    def test_buffer_formats_twitter_under_280_chars(self) -> None:
+        from august_house.publisher import format_text_for_service
+
+        long_caption = "Discipline beats motivation every single morning when nobody is watching. " * 4
+        out = format_text_for_service(
+            "twitter",
+            tiktok_text=long_caption + " #Mindset",
+            fb_text="fb",
+            tags=["Mindset", "Discipline", "MonolithMind"],
+            caption=long_caption,
+        )
+        self.assertLessEqual(len(out), 280)
+        self.assertTrue(out.endswith("…"))
+
+        short_out = format_text_for_service(
+            "twitter",
+            tiktok_text="Short caption #Mindset #Discipline",
+            fb_text="fb",
+            tags=["Mindset", "Discipline"],
+            caption="Short caption.",
+        )
+        self.assertLessEqual(len(short_out), 280)
+        self.assertIn("#Mindset", short_out)
+        self.assertIn("#Discipline", short_out)
+
+    def test_buffer_partial_and_limit_reached_errors_are_not_swallowed(self) -> None:
+        from unittest.mock import patch
+        from august_house.config import StudioConfig
+        from august_house.publisher import schedule_clip_to_buffer
+
+        plan = ViralClipPlan(
+            index=1,
+            start_sec=10.0,
+            end_sec=50.0,
+            viral_score=95,
+            hook_banner="DISCIPLINE WINS",
+            youtube_title="Discipline Wins",
+            tiktok_caption="Stay locked in.",
+            facebook_caption="Stay locked in.",
+            hashtags=("Mindset", "Discipline"),
+            why_viral="Strong hook",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            mp4 = Path(tmp) / "clip.mp4"
+            mp4.write_bytes(b"fake-mp4-data")
+            cfg = StudioConfig(
+                studio_name="Monolith Mind",
+                niche="Mindset",
+                clips_per_day=2,
+                min_clip_seconds=30,
+                max_clip_seconds=58,
+                gemini_api_key="k",
+                gemini_model="m",
+                pixabay_api_key="",
+                pexels_api_key="",
+                assets_dir=Path("assets"),
+                sources_config_path=Path("config/sources.json"),
+                state_path=Path(tmp) / "state.json",
+                output_dir=Path(tmp) / "renders",
+                video_width=1080,
+                video_height=1920,
+                burn_watermark=True,
+                watermark_text="MONOLITH MIND",
+                buffer_api_key="buf_token",
+                buffer_channel_ids=("ch_yt", "ch_x"),
+                post_slots_utc=("05:00", "13:00"),
+                telegram_bot_token="",
+                telegram_chat_id="",
+            )
+            fake_channels = [
+                {"id": "ch_yt", "name": "Blox Chaos TV", "service": "youtube", "organizationId": "org1"},
+                {"id": "ch_x", "name": "Madandi_Pius", "service": "twitter", "organizationId": "org1"},
+            ]
+            responses = [
+                {"data": {"createPost": {"__typename": "PostActionSuccess", "post": {"id": "p1", "status": "scheduled"}}}},
+                {"data": {"createPost": {"__typename": "LimitReachedError", "message": "Queue limit of 10 posts reached"}}},
+            ]
+            with (
+                patch("august_house.publisher.fetch_buffer_channels", return_value=fake_channels),
+                patch("august_house.publisher._buffer_tus_upload", return_value="asset_1"),
+                patch("august_house.publisher._buffer_graphql", side_effect=responses),
+            ):
+                res = schedule_clip_to_buffer(
+                    cfg=cfg,
+                    clip=plan,
+                    mp4_path=mp4,
+                    scheduled_utc=datetime(2026, 12, 25, 13, 0, tzinfo=timezone.utc),
+                )
+            self.assertEqual(res["status"], "PARTIAL_BUFFER_ERROR")
+            self.assertEqual(res["succeeded_count"], 1)
+            self.assertEqual(res["target_count"], 2)
+            self.assertEqual(len(res["errors"]), 1)
+            self.assertIn("LimitReachedError", res["errors"][0])
+            self.assertIn("Queue limit of 10 posts reached", res["errors"][0])
+
+    def test_buffer_missing_channel_ids_fails_without_tus_upload(self) -> None:
+        from unittest.mock import patch
+        from august_house.config import StudioConfig
+        from august_house.publisher import schedule_clip_to_buffer
+
+        plan = ViralClipPlan(
+            index=1,
+            start_sec=10.0,
+            end_sec=50.0,
+            viral_score=95,
+            hook_banner="DISCIPLINE WINS",
+            youtube_title="Discipline Wins",
+            tiktok_caption="Stay locked in.",
+            facebook_caption="Stay locked in.",
+            hashtags=("Mindset",),
+            why_viral="Strong hook",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            mp4 = Path(tmp) / "clip.mp4"
+            mp4.write_bytes(b"fake-mp4-data")
+            cfg = StudioConfig(
+                studio_name="Monolith Mind",
+                niche="Mindset",
+                clips_per_day=2,
+                min_clip_seconds=30,
+                max_clip_seconds=58,
+                gemini_api_key="k",
+                gemini_model="m",
+                pixabay_api_key="",
+                pexels_api_key="",
+                assets_dir=Path("assets"),
+                sources_config_path=Path("config/sources.json"),
+                state_path=Path(tmp) / "state.json",
+                output_dir=Path(tmp) / "renders",
+                video_width=1080,
+                video_height=1920,
+                burn_watermark=True,
+                watermark_text="MONOLITH MIND",
+                buffer_api_key="buf_token",
+                buffer_channel_ids=("stale_channel_id",),
+                post_slots_utc=("05:00", "13:00"),
+                telegram_bot_token="",
+                telegram_chat_id="",
+            )
+            fake_channels = [
+                {"id": "real_yt", "name": "Blox Chaos TV", "service": "youtube", "organizationId": "org1"},
+            ]
+            with (
+                patch("august_house.publisher.fetch_buffer_channels", return_value=fake_channels),
+                patch("august_house.publisher._buffer_tus_upload") as mock_tus,
+            ):
+                res = schedule_clip_to_buffer(
+                    cfg=cfg,
+                    clip=plan,
+                    mp4_path=mp4,
+                    scheduled_utc=datetime(2026, 12, 25, 13, 0, tzinfo=timezone.utc),
+                )
+            mock_tus.assert_not_called()
+            self.assertEqual(res["status"], "BUFFER_ERROR")
+            self.assertIn("stale_channel_id", res["errors"][0])
+
+    def test_telegram_validates_ok_flag_and_falls_back_to_send_document(self) -> None:
+        import io
+        from unittest.mock import MagicMock, patch
+        from august_house.config import StudioConfig
+        from august_house.publisher import send_telegram_text, send_telegram_video
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mp4 = Path(tmp) / "clip.mp4"
+            mp4.write_bytes(b"fake-video-bytes")
+            cfg = StudioConfig(
+                studio_name="Monolith Mind",
+                niche="Mindset",
+                clips_per_day=2,
+                min_clip_seconds=30,
+                max_clip_seconds=58,
+                gemini_api_key="k",
+                gemini_model="m",
+                pixabay_api_key="",
+                pexels_api_key="",
+                assets_dir=Path("assets"),
+                sources_config_path=Path("config/sources.json"),
+                state_path=Path(tmp) / "state.json",
+                output_dir=Path(tmp) / "renders",
+                video_width=1080,
+                video_height=1920,
+                burn_watermark=True,
+                watermark_text="MONOLITH MIND",
+                buffer_api_key="",
+                buffer_channel_ids=(),
+                post_slots_utc=("05:00", "13:00"),
+                telegram_bot_token="123:ABC",
+                telegram_chat_id="999",
+            )
+
+            bad_resp = MagicMock()
+            bad_resp.__enter__.return_value = io.BytesIO(b'{"ok": false, "error_code": 400, "description": "Bad Request: chat not found"}')
+            with patch("urllib.request.urlopen", return_value=bad_resp):
+                with self.assertRaises(RuntimeError) as ctx:
+                    send_telegram_text(cfg, "hello")
+                self.assertIn("chat not found", str(ctx.exception))
+
+            doc_resp = MagicMock()
+            doc_resp.__enter__.return_value = io.BytesIO(
+                b'{"ok": true, "result": {"message_id": 77, "chat": {"id": 999, "type": "private", "username": "pius"}}}'
+            )
+            fail_video_resp = MagicMock()
+            fail_video_resp.__enter__.return_value = io.BytesIO(b'{"ok": false, "error_code": 400, "description": "wrong video"}')
+            with patch("urllib.request.urlopen", side_effect=[fail_video_resp, doc_resp]) as mock_open:
+                parsed = send_telegram_video(cfg, mp4, "Test caption")
+            self.assertIsNotNone(parsed)
+            self.assertEqual(parsed["result"]["message_id"], 77)
+            self.assertEqual(mock_open.call_count, 2)
+            self.assertIn("/sendDocument", mock_open.call_args_list[1].args[0].full_url)
+
+    def test_pipeline_fails_loudly_and_skips_marking_processed_on_buffer_error(self) -> None:
+        from unittest.mock import patch
+        from august_house.config import StudioConfig
+        from august_house.pipeline import run_daily_batch
+        from august_house.scout import SourceVideo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "state.json"
+            cfg = StudioConfig(
+                studio_name="Monolith Mind",
+                niche="Mindset",
+                clips_per_day=1,
+                min_clip_seconds=30,
+                max_clip_seconds=58,
+                gemini_api_key="k",
+                gemini_model="m",
+                pixabay_api_key="",
+                pexels_api_key="",
+                assets_dir=Path("assets"),
+                sources_config_path=Path("config/sources.json"),
+                state_path=state_file,
+                output_dir=Path(tmp) / "renders",
+                video_width=1080,
+                video_height=1920,
+                burn_watermark=True,
+                watermark_text="MONOLITH MIND",
+                buffer_api_key="buf_token",
+                buffer_channel_ids=("ch_yt",),
+                post_slots_utc=("05:00",),
+                telegram_bot_token="123:ABC",
+                telegram_chat_id="999",
+            )
+            fake_pool = [[SourceVideo("vid_fail", "Test Ep", "Test Ch", "https://youtu.be/vid_fail", 600, 1000, "wealth_mindset")]]
+            fake_rec = {
+                "pillar": "wealth_mindset",
+                "source_video": {"video_id": "vid_fail", "title": "Test Ep", "channel": "Test Ch", "url": "https://youtu.be/vid_fail", "resolution": "2560x1440"},
+                "clip": {"index": 1, "youtube_title": "Test Clip", "hook_mode": "native_hook"},
+                "inspection": {"score": 9, "passed": True},
+                "publish": {"status": "BUFFER_ERROR", "errors": ["Blox Chaos TV (youtube): LimitReachedError: Queue full"]},
+            }
+            sent_messages: list[str] = []
+            with (
+                patch("august_house.pipeline.StudioConfig.load", return_value=cfg),
+                patch("august_house.pipeline.discover_slot_video_pools", return_value=(fake_pool, {})),
+                patch("august_house.pipeline._produce_verified_clip_across_pool", return_value=fake_rec),
+                patch("august_house.pipeline.send_telegram_text", side_effect=lambda _c, msg: sent_messages.append(msg)),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    run_daily_batch(dry_run=False, send_videos_to_telegram=True)
+            self.assertIn("LimitReachedError", str(ctx.exception))
+            self.assertEqual(len(sent_messages), 1)
+            self.assertIn("ERRORS:", sent_messages[0])
+            self.assertIn("LimitReachedError", sent_messages[0])
+            # Failed Buffer publish must NOT burn the source video in processed state
+            st = StudioState(state_file)
+            self.assertFalse(st.is_processed("vid_fail"))
+
 
 if __name__ == "__main__":
     unittest.main()
