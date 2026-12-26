@@ -457,16 +457,34 @@ def _produce_verified_clip_across_pool(
         hook_label = (
             f"NARRATOR ({win_plan.narrator_voice})" if win_plan.hook_mode == "narrator_intro" else "NATIVE"
         )
+        pub_status = pub_res.get("status", "UNKNOWN")
+        pub_err_line = ""
+        if pub_res.get("errors"):
+            pub_err_line = f"Buffer Error: {'; '.join(pub_res['errors'])[:220]}\n"
         cap = (
             f"[{cfg.studio_name} v4 | {best_record['pillar'].upper()}] Clip #{slot_index}\n"
             f"{camp_line}"
             f"Source: {sv['channel']} ({sv['resolution']})\n"
             f"Hook: {hook_label} | AI Auditor: {ins['score']}/10 ({'PASS' if ins['passed'] else 'BEST'})\n"
+            f"Publish: {pub_status} ({slot_utc.strftime('%H:%M UTC')})\n"
+            f"{pub_err_line}"
             f"Music: {best_record['music_track']} | B-Roll: {best_record['broll_count']}\n"
             f"YT: {win_plan.youtube_title}\n"
             f"{tags}"
         )
-        send_telegram_video(cfg, canonical_mp4, cap)
+        if not cfg.telegram_bot_token or not cfg.telegram_chat_id:
+            best_record["telegram_video"] = {"ok": False, "error": "Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID"}
+            print("    -> [TELEGRAM ERROR] --send-telegram-videos requested but Telegram secrets are missing.")
+        else:
+            try:
+                tg_resp = send_telegram_video(cfg, canonical_mp4, cap)
+                best_record["telegram_video"] = {
+                    "ok": tg_resp is not None,
+                    "message_id": ((tg_resp or {}).get("result") or {}).get("message_id"),
+                }
+            except Exception as tg_err:
+                best_record["telegram_video"] = {"ok": False, "error": str(tg_err)}
+                print(f"    -> [TELEGRAM ERROR] Video upload failed for {canonical_mp4.name}: {tg_err}")
 
     return best_record
 
@@ -522,6 +540,7 @@ def run_daily_batch(
 
     rendered_items: list[dict[str, Any]] = []
     pillar_errors: list[str] = []
+    delivery_errors: list[str] = []
     used_moods: set[str] = set()
     claimed_video_ids: set[str] = set()
     for idx, (pool, slot_utc) in enumerate(zip(slot_pools, slots), start=1):
@@ -544,22 +563,35 @@ def run_daily_batch(
                 min_pass_score=9,
             )
             rendered_items.append(rec)
+            pub = rec.get("publish") or {}
+            pub_status = str(pub.get("status") or "")
             if not dry_run:
-                sv = rec["source_video"]
-                state.mark_processed(
-                    video_id=sv["video_id"],
-                    title=sv["title"],
-                    channel=sv["channel"],
-                    url=sv["url"],
-                    clips_created=1,
-                )
-                if camp is not None and rec["publish"].get("status") == "SCHEDULED_BUFFER":
-                    pending_store.add_pending(
-                        campaign=camp,
-                        youtube_title=rec["clip"]["youtube_title"],
-                        scheduled_utc=slot_utc.isoformat(),
-                        source_video_id=sv["video_id"],
+                if pub_status in {"SCHEDULED_BUFFER", "PARTIAL_BUFFER_ERROR"}:
+                    sv = rec["source_video"]
+                    state.mark_processed(
+                        video_id=sv["video_id"],
+                        title=sv["title"],
+                        channel=sv["channel"],
+                        url=sv["url"],
+                        clips_created=1,
                     )
+                    if camp is not None:
+                        pending_store.add_pending(
+                            campaign=camp,
+                            youtube_title=rec["clip"]["youtube_title"],
+                            scheduled_utc=slot_utc.isoformat(),
+                            source_video_id=sv["video_id"],
+                        )
+                elif not cfg.buffer_api_key:
+                    delivery_errors.append(f"Clip #{idx}: BUFFER_API_KEY is not configured (status={pub_status}).")
+
+                if pub_status in {"BUFFER_ERROR", "PARTIAL_BUFFER_ERROR", "NO_CHANNELS_CONNECTED"}:
+                    detail = "; ".join(pub.get("errors") or [pub_status])
+                    delivery_errors.append(f"Clip #{idx} Buffer ({pub_status}): {detail}")
+
+            tg_vid = rec.get("telegram_video")
+            if isinstance(tg_vid, dict) and not tg_vid.get("ok") and tg_vid.get("error"):
+                delivery_errors.append(f"Clip #{idx} Telegram video: {tg_vid['error']}")
         except Exception as err:
             err_msg = f"Slot #{idx} ({prim.pillar}/{prim.channel}): {err}"
             pillar_errors.append(err_msg)
@@ -589,17 +621,24 @@ def run_daily_batch(
             print(f"  [WARN] Could not send Telegram failure alert: {tg_err}")
         raise RuntimeError("No v4 clips succeeded in this batch.")
 
+    all_failures = [*pillar_errors, *delivery_errors]
     manifest = {
         "studio": cfg.studio_name,
         "engine_version": "v4",
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "clips": rendered_items,
+        "errors": all_failures,
     }
     (batch_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
+    status_headline = (
+        f"[{cfg.studio_name} v4] Batch Completed WITH ERRORS ({len(all_failures)} issue(s))!"
+        if all_failures
+        else f"[{cfg.studio_name} v4] 3-Act 9/10+ Batch Complete!"
+    )
     lines = [
-        f"[{cfg.studio_name} v4] 3-Act 9/10+ Batch Complete!",
-        f"Rendered: {len(rendered_items)} audited vertical clips",
+        status_headline,
+        f"Rendered: {len(rendered_items)}/{len(slot_pools)} audited vertical clips",
     ]
     for item in rendered_items:
         c = item["clip"]
@@ -611,9 +650,26 @@ def run_daily_batch(
             f"• #{c['index']} [{item['pillar'].upper()} | {hook_tag}] {sv['channel']} ({sv['resolution']}) "
             f"| AI Auditor {ins['score']}/10 | {c['youtube_title']} [{st}]"
         )
+    if all_failures:
+        lines.append("\nERRORS:")
+        for err_line in all_failures[:8]:
+            lines.append(f"- {err_line[:240]}")
     summary_text = "\n".join(lines)
     print("\n" + summary_text)
-    send_telegram_text(cfg, summary_text)
+
+    if not dry_run and (not cfg.telegram_bot_token or not cfg.telegram_chat_id):
+        all_failures.append("Telegram summary skipped: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not configured.")
+    else:
+        try:
+            send_telegram_text(cfg, summary_text)
+        except Exception as tg_err:
+            print(f"  [TELEGRAM ERROR] Could not send summary message: {tg_err}")
+            all_failures.append(f"Telegram summary failed: {tg_err}")
+
+    if all_failures and not dry_run:
+        raise RuntimeError(
+            f"Daily batch completed with {len(all_failures)} failure(s): " + " | ".join(all_failures[:5])
+        )
     return manifest
 
 
